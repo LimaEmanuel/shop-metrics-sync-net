@@ -4,6 +4,7 @@ using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Host.Api;
 using Mkt.Sync.Host.Hosting;
 using Mkt.Sync.Host.Ga4;
+using Mkt.Sync.Host.GoogleAds;
 using Mkt.Sync.Host.Nuvemshop;
 using Mkt.Sync.Host.Shopify;
 using Mkt.Sync.Host.Tray;
@@ -51,6 +52,12 @@ if (args.Length > 0 && args[0].Equals("tray", StringComparison.OrdinalIgnoreCase
 if (args.Length > 0 && args[0].Equals("ga4", StringComparison.OrdinalIgnoreCase))
 {
     Environment.ExitCode = await Ga4SyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("google-ads", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await GoogleAdsSyncCli.RunAsync(args);
     return;
 }
 

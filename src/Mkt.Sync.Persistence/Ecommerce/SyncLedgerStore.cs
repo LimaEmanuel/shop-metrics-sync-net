@@ -17,6 +17,13 @@ public sealed class SyncLedgerStore
         return UpsertAsync(accountId, platform, ymd, status, null, clearError: true, cancellationToken);
     }
 
+    /// <summary>
+    /// Grava o status já resolvido. O Google Ads usa a regra de anúncio
+    /// (ontem continua partial), não a da VTEX.
+    /// </summary>
+    public Task MarkStatusAsync(string accountId, string platform, string ymd, string status, CancellationToken cancellationToken)
+        => UpsertAsync(accountId, platform, ymd, status, null, clearError: true, cancellationToken);
+
     public Task MarkPartialAsync(string accountId, string platform, string ymd, string message, CancellationToken cancellationToken)
     {
         return UpsertAsync(accountId, platform, ymd, "partial", message, clearError: false, cancellationToken);
