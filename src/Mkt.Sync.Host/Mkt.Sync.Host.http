@@ -1,0 +1,21 @@
+@Mkt.Sync.Host_HostAddress = http://localhost:5216
+
+GET {{Mkt.Sync.Host_HostAddress}}/health
+Accept: application/json
+
+###
+
+GET {{Mkt.Sync.Host_HostAddress}}/health/ready
+Accept: application/json
+
+###
+
+GET {{Mkt.Sync.Host_HostAddress}}/v1/accounts/ACCOUNT_ID/connections
+Accept: application/json
+
+###
+
+GET {{Mkt.Sync.Host_HostAddress}}/v1/accounts/ACCOUNT_ID/connections/meta
+Accept: application/json
+
+###

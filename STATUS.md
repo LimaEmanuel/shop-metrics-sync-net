@@ -1,0 +1,383 @@
+# Mkt.Sync — status em 6 dez 2026
+
+Handoff para continuar o motor de sync em .NET. O plano de fundo continua em `~/.cursor/plans/sync_engine_em_.net_1f8375ac.plan.md`.
+
+## Decisão
+
+O motor de ingestão sai do Next.js e vira uma aplicação .NET, testada sozinha antes de qualquer mudança no dashboard.
+
+- **Agora (fase 1):** provar a coleta de cada plataforma no .NET, com disparo manual, antes de agendar. O Next segue dono da fila em produção.
+- **VTEX, Shopify, Uappi, Uoou, Nuvemshop e Tray:** a coleta está completa e conferida num dia real. Pedidos, itens, cupons, catálogo, identidade, histórico de cliente e ledger do dia. Sem planner e sem cron. A Uappi não copia o protocolo das outras: JWT que se revoga, dia civil sem fuso, subpedido e desconto rateado. A Uoou também não: `channelCode` autentica mas a lista traz todos os canais, e o crédito de troca só sai da receita quando a conta pede. A Nuvemshop também não: a página segue o header `Link`, o pedido já vem completo e o dia não é apagado. A Tray também não: o token vai na query, cada pedido pede `/complete`, e o dia completo substitui o intervalo.
+- **GA4:** a coleta diária está escrita, com teste, e ainda não foi conferida contra um dia real. Ads continuam de fora.
+- **Depois:** ads. O agendamento (fila, planner, dispatcher) só entra quando a coleta estiver conferida. Aí o Next vira proxy e o cutover é um flip único.
+
+Não criar repositório git próprio ainda. Não alterar rotas, crons ou `src/lib/sync/` do Next nesta fase.
+
+## Onde está
+
+Pasta `mkt-sync/` na raiz de `mkt-dashboard`. A linha `/mkt-sync/` no `.gitignore` do dashboard já está commitada e deixa a pasta invisível ao git daqui. O working tree do dashboard está limpo. O motor .NET não tem repositório próprio.
+
+- Solução: `mkt-sync/Mkt.Sync.sln`
+- SDK: .NET 10 (`global.json` pede `10.0.101`, roll-forward na mesma feature). Não há SDK 8 na máquina.
+- Um processo só: `Mkt.Sync.Host` sobe a API e o dispatcher. `Sync:DispatcherEnabled` nasce `false`.
+
+```bash
+dotnet test mkt-sync/Mkt.Sync.sln
+dotnet run --project mkt-sync/src/Mkt.Sync.Host --launch-profile http
+```
+
+HTTP local: `http://localhost:5216`.
+
+## Configuração
+
+O host lê `ENCRYPTION_KEY` do `.env` e do `.env.local` do dashboard. `DATABASE_URL` só é lido de `mkt-sync/.env`. O URL do dashboard e o da variável de processo são ignorados, mesmo que apontem para produção. `SyncDatabase` recusa host que não seja `127.0.0.1`, `localhost` ou `::1`. Nada de segredo em `appsettings.json`.
+
+O MySQL local sobe com `docker compose up -d` em `mkt-sync/` (imagem `mysql:8.4`, porta `127.0.0.1:3307`, banco `mkt_sync`). Não há script neste projeto que abra o MySQL de produção.
+
+A sonda e o health continuam em sessão `READ ONLY`. A coleta VTEX, a Shopify, a Uappi, a Uoou, a Nuvemshop, a Tray e a GA4 gravam no mesmo MySQL local, por uma sessão de escrita que também recusa host que não seja loopback. O Next.js não usa esse banco.
+
+Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa. A coleta da Tray não chama `GET /auth`: renovar rotaciona o refresh token que o Next ainda usa. Uappi revoga o JWT anterior. A Uoou não rotaciona o token, mas o teto de 3 req/s e 180 req/min é do token e é compartilhado com o sync do Next. A Nuvemshop também não rotaciona o token, mas o balde de 40 requisições, com recarga de 2/s, é da loja e é compartilhado com o sync do Next. O teto da Tray é 180 req/min e 10 mil req/dia por loja; o coletor para em 150/min. A GA4 renova o access token do Google em memória e não grava: isso não gira o refresh token. A cota da propriedade (10 requisições simultâneas e os tokens da Data API) é a mesma que o sync do Next usa; o coletor deixa 2 vagas. O banco local não protege contra isso.
+
+## O que já funciona
+
+### 1. Estrutura
+
+| Projeto | Papel |
+|---|---|
+| `src/Mkt.Sync.Host` | API + `Hosting/DispatcherWorker`, mais os CLIs de loja e o `ga4` |
+| `src/Mkt.Sync.Core` | Crypto, contratos de conexão, dia no fuso, classificação de cliente e regras VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray e GA4. Fila, planner e dispatcher ainda não existem |
+| `src/Mkt.Sync.Persistence` | MySQL (MySqlConnector 3.0). Leitura de contas e a gravação local dos pedidos e do dia GA4, com a plataforma no `INSERT` |
+| `src/Mkt.Sync.Adapters` | Sondas por plataforma, a coleta OMS/catálogo da VTEX, a Admin GraphQL da Shopify, a REST v2 da Uappi, a REST v1 da Uoou, a REST v1 da Nuvemshop, a web_api da Tray e a Data API do GA4 |
+| `tests/Mkt.Sync.Tests` | xUnit |
+
+### 2. Decrypt e banco
+
+`TokenCipher` replica `src/lib/encryption.ts`: AES-256-GCM, formato `iv:authTag:cipher` em hex, IV 12 bytes, tag 16, chave hex de 32 bytes.
+
+Prova feita:
+
+- Vetores gerados pelo `crypto` do Node, inclusive texto com acento.
+- Ciphertext cifrado no C# aberto pelo Node.
+- Cinco segredos reais (`google_connections.client_secret`, `developer_token`, `refresh_token`, `meta_connections.app_secret`, `access_token`) com o mesmo hash do decrypt do Node. O teste compara hash, não imprime o segredo.
+- `GET /health/ready` devolve coluna e tamanho do texto puro, nunca o valor.
+
+### 3. Sonda de conexão
+
+Contrato para o front usar depois, sem trazer métricas, pedidos ou listas de contas. Uma chamada mínima por plataforma vinculada à conta. O status do Next não é atualizado.
+
+- `GET /v1/accounts/{accountId}/connections`
+- `GET /v1/accounts/{accountId}/connections/{platform}`
+- `GET /v1/connections` — todas as contas
+
+Cada item: `accountId`, `accountName`, `accountStatus`, `platform`, `target`, `state` (`up` ou `down`), `statusCode`, `message`.
+
+Plataformas, no mesmo id do `src/lib/sync/types.ts`: `ga4`, `google_ads`, `meta`, `tiktok`, `pinterest`, `microsoft_ads`, `openai_ads`, `rtb_house`, `apple_ads`, `vtex`, `shopify`, `nuvemshop`, `uappi`, `tray`, `uoou`.
+
+Contas Meta extras em `account_meta_ad_accounts` entram como outra sonda `meta`, com outro `target`.
+
+Paralelismo 6. Access token de Google, Microsoft e Apple é renovado uma vez por conexão e reutilizado na mesma requisição. Shopify Admin API `2026-10` (a constante do Node ainda é `2025-01` e já estaria vencida). GA4 usa Admin API `properties/{id}`, não um relatório. Google Ads faz `SELECT customer.id FROM customer LIMIT 1`.
+
+Cuidados que a próxima sessão não pode esquecer:
+
+- **Tray:** se `tray_access_token_expires_at` já passou, a sonda responde `down` e não renova. Renovar rotaciona o refresh token. Persistir o token novo quebraria o motor TS se a escrita falhar no meio; não persistir invalida o token que o Next ainda usa.
+- **Uappi:** `POST /v2/auth` revoga o JWT anterior na API deles. As duas lojas responderam `up`. Um sync TS em andamento pode tomar 401 e pedir token de novo.
+- **VTEX:** App Key e App Token estão em texto puro na tabela `accounts`. O resto das credenciais passa pelo decrypt.
+
+### Resultado da passagem de 25 nov 2026
+
+130 sondas, 122 `up`, 8 `down`. As quedas são recusa da API, não falha da sonda.
+
+| Plataforma | Up | Down |
+|---|---:|---:|
+| ga4 | 25 | 3 |
+| google_ads | 25 | 2 |
+| meta | 25 | 1 |
+| vtex | 12 | 0 |
+| shopify | 7 | 1 |
+| tiktok | 7 | 0 |
+| pinterest | 5 | 1 |
+| microsoft_ads | 3 | 0 |
+| nuvemshop | 3 | 0 |
+| openai_ads | 3 | 0 |
+| tray | 2 | 0 |
+| uappi | 2 | 0 |
+| apple_ads | 1 | 0 |
+| rtb_house | 1 | 0 |
+| uoou | 1 | 0 |
+
+Quedas:
+
+- Beauty In (ativa): GA4 e Google Ads, 403, sem permissão.
+- Taiff (ativa): Google Ads 403; Meta 403, a conta não concedeu `ads_read` / `ads_management`.
+- Dadri Shop (inativa): GA4 403; Pinterest 403, sem acesso à conta de anúncio.
+- Sem Costura (inativa): GA4 403; Shopify 401.
+
+## Banco local em 26 nov 2026
+
+Cópia feita a partir do MySQL 8.4.8 de produção. 28 contas. Chaves presentes: VTEX 12, Shopify 8, Nuvemshop 3, Uappi 2, Tray 2, Uoou 1, mais um refresh Google e um access token Meta. `ad_metrics` e `sync_jobs` seguem vazios. O dump não ficou em disco.
+
+Em 6 dez 2026, `ecommerce_orders` no MySQL local tem 1.312 pedidos VTEX (Ansarah em 24 nov e Lojas Torra em 29 nov), 4 Shopify (Oca Run em 27 nov), 38 Uappi (Legendarios em 1 dez), 35 Uoou (Luleg em 4 dez), 5 Nuvemshop (Ryzi em 30 nov) e 5 Tray (Comac em 4 dez).
+
+## 4. VTEX — coleta completa
+
+Disparo manual, sem fila:
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- vtex --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/vtex-sync.ts` faz num dia: listagem OMS com teto de 30 páginas, hostname, marketplace gravado, desconto, canal, SKU, link de produto, primeira compra por documento, novo/recorrente, pedidos, itens, cupons, catálogo e `customer_order_history`. O ledger do dia vai para `sync_ledger`. Não cria `sync_jobs`. `Sync:DispatcherEnabled` continua `false`.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-vtex-day.mjs`. O processo C# não abre o banco online.
+
+- Ansarah, 24 nov 2026: 9 pedidos, iguais ao online.
+- Lojas Torra, 29 nov 2026: 1.303 pedidos dos dois lados. 1.074 iguais. 198 só mudaram de status. 31 mudaram de item ou valor pelo totalizador `Change` da VTEX; o online estava com a lista anterior. O sync do Next regravou depois e ficou igual ao local.
+
+App Key e App Token da VTEX não rotacionam nessa leitura. O teto de 5.000 req/min é da conta e é compartilhado com o sync do Next.
+
+## 5. Shopify — coleta completa
+
+Disparo manual, sem fila:
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- shopify --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/shopify-sync.ts` faz num dia: Admin GraphQL `2026-10`, página de 10 com redução se o custo passar de 1000, até 4 dias em paralelo, pedidos, itens, cupons, catálogo, UTMs, pagamento, país, CPF/CNPJ e primeiro pedido do cliente. Draft (`shopify_draft_order`) é gravado; o filtro de leitura já existe. O ledger do dia vai para `sync_ledger` com `platform = 'shopify'`. Não cria `sync_jobs`.
+
+A query pede `localizationExtensions` e `localizedFields`. O documento usa o primeiro CPF/CNPJ válido, na ordem extensão, campo localizado, metafield `custom.document` e atributo de checkout. O token do Custom App passa pelo decrypt e, se estiver em texto puro, segue cru. Essa leitura não rotaciona o token. O balde de pontos é da loja e é compartilhado com o sync do Next.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-shopify-day.mjs`. O processo C# não abre o banco online.
+
+- Oca Run, 27 nov 2026: 4 pedidos, 4 itens, 3 SKUs. Iguais ao online no status, canal, totais, cupons e itens. Documento, primeiro pedido, país, pagamento e UTM também bateram.
+
+## 6. Uappi — coleta completa
+
+Disparo manual, sem fila:
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- uappi --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/uappi-sync.ts` faz num dia, com o protocolo da WapStore, não o da VTEX. Um JWT por processo (`POST /v2/auth` revoga o anterior; vale 30 min, renovamos aos 28). O CLI avisa isso antes da primeira chamada. A base é a da loja, com `App-Token`. O filtro é `dataEmissao=YYYY-MM-DD`, data pura; a hora sem offset entra no fuso da conta. A lista já traz o pedido. Subpedido vira `idPedido:subpedido`. O desconto do item é rateado a partir de `valores`, sem promoção de frete. "Pago" no relatório continua sendo o texto do status, não `approved_at`. Canal de venda é gravado em todo pedido; o filtro de varejo/atacado fica na leitura. Até 250 permalinks em `GET /v2/products/{id}`. Três dias em paralelo, gravação em série, e o dia civil é substituído quando a listagem fecha. O ledger vai para `sync_ledger` com `platform = 'uappi'`. Não cria `sync_jobs`.
+
+Essa leitura revoga o JWT que o sync do Next da mesma loja esteja usando. O limite de 120 req/min da listagem (60 no detalhe) é da loja e é compartilhado.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-uappi-day.mjs`. O processo C# não abre o banco online.
+
+- Legendarios, 1 dez 2026: 38 pedidos, 73 itens, 50 SKUs. Iguais ao online no id (inclusive sufixo de subpedido), status, descrição, canal, totais, cupom e itens, com o desconto rateado do item.
+
+## 7. Uoou — coleta completa
+
+Disparo manual, sem fila:
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- uoou --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/uoou-sync.ts` faz num dia, com o protocolo da API v1, não o da VTEX. A base padrão é `https://api.uoou.com.br/api/v1`. Toda chamada manda `token` e `channelCode`. O header autentica, mas a listagem devolve todos os canais da loja; o pedido só entra se `channel.code` bater com `uoou_channel_code`. O valor gravado em `sales_channel` é `marketplace_name`, senão o nome do canal, senão o código. O filtro de status de pagamento continua na leitura.
+
+O crédito de troca só sai da receita quando `order_filters` tem `excludeExchangeCredit: true`. Entra a soma dos pagamentos `method_type: credit` e `state: completed`, e só se existir `credits[].type = credit_return`, limitada ao total do pedido. Esse valor sai do total e é rateado nas linhas, sem deixar item negativo quando o crédito também cobriu frete. Pix e cartão não contam como crédito. Com a flag desligada, o total da API entra inteiro.
+
+Valores em centavos. A data do pedido e do filtro é `completed_at`. O filtro é `criteria[completedAtFrom|To]=YYYY-MM-DD` no fuso da conta; o recorte do instante é local. Data com offset vale como veio; data sem offset entra no fuso da conta. A página é de 50 (pedir 100 é ignorado) e o envelope `pages` decide se continua. Dois dias em paralelo, gravação em série, e o dia civil é substituído quando a listagem fecha. Catálogo (slug, GTIN, marca, categorias) vem de `GET /products/{id}` e das taxonomias, no máximo 250 produtos; falha de catálogo não derruba o pedido. O id externo é `number`, com o id opaco em `sequence`. O ledger vai para `sync_ledger` com `platform = 'uoou'`. Não cria `sync_jobs`.
+
+O token não rotaciona. O teto de 3 req/s e 180 req/min é do token e é compartilhado com o sync do Next.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-uoou-day.mjs`. O processo C# não abre o banco online.
+
+- Luleg, 4 dez 2026, com crédito de troca descontado: 35 pedidos, 41 itens, 31 SKUs. A lista trouxe 36 e um ficou de fora do dia. Iguais ao online no id, status, descrição, canal, totais, cupom e itens.
+
+## 8. Nuvemshop — coleta completa
+
+Disparo manual, sem fila:
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- nuvemshop --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/nuvemshop-sync.ts` faz num dia, com o protocolo da API v1, não o da VTEX. A base padrão é `https://api.tiendanube.com/v1/{store_id}`. O header é `Authentication: bearer`, com `User-Agent` obrigatório. O token não rotaciona. A lista é `GET /orders` com `created_at_min` e `created_at_max` no dia civil da conta, `status=any` e página de 200. A próxima página vem do header `Link` (`rel="next"`); sem ele, a página só avança quando veio cheia. O pedido já traz produtos, cliente e endereço, então não há busca de catálogo. Três dias em paralelo, gravação em série. O dia não é apagado: pedido que sumiu da API permanece. O ledger vai para `sync_ledger` com `platform = 'nuvemshop'`. Não cria `sync_jobs`.
+
+Hora com offset vale como veio. Hora sem offset fica em UTC, porque o sync do Next usa `new Date` e o worker de produção roda na Vercel. O nome localizado usa o primeiro idioma do objeto, como o sync atual, que não grava `main_language`. O canal gravado é `app:{id}` quando `app_id` é verdadeiro; o número 0 não vira canal e a string `"0"` vira. O frete do cliente, mesmo zero, prevalece sobre o frete da loja. Cupom sai de `coupon[].code`. UTM, quando existe, sai da `note`. O SKU contado é o `variant_id`.
+
+O balde de 40 requisições, com recarga de 2/s, é da loja e é compartilhado com o sync do Next.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-nuvemshop-day.mjs`. O processo C# não abre o banco online.
+
+- Ryzi, 30 nov 2026: 5 pedidos, 6 itens, 6 SKUs. Iguais ao online no id, status, descrição, canal, totais, cupom, pagamento, datas e itens. Dois clientes recorrentes ficaram como novos no local: a cópia da base não tem as compras anteriores deles (janeiro a maio).
+
+## 9. Tray — coleta completa
+
+Disparo manual, sem fila:
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- tray --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/tray-sync.ts` faz num dia, com o protocolo da web_api, não o da VTEX. O `access_token` vai na query. A coleta não chama `GET /auth`: essa rota rotaciona o par de tokens e invalidaria o refresh que o Next ainda usa. Access token vencido, dentro da folga de 10 minutos, ou refresh já vencido, encerra o comando antes da primeira chamada. Um 401 no meio do dia encerra o dia e não grava.
+
+A lista é `GET /orders` com `date` no dia civil da conta (`YYYY-MM-DD 00:00:00,YYYY-MM-DD 23:59:59`), `limit` 50 e `sort=id_asc`. O cabeçalho é pobre. Cada pedido pede `GET /orders/{id}/complete`. A data sem offset entra no fuso da conta; `0000-00-00` é vazio. `"1"` liga pagamento e nota. `variant_id` e `dc_id` `"0"` são ausência. Dois dias em paralelo, quatro detalhes em paralelo, gravação em série. O teto local é 150 req/min, abaixo dos 180 da loja e dos 10 mil por dia. O dia completo substitui o intervalo de `ordered_at`. Detalhe faltando ou lista no teto de 2.000 páginas grava o que veio e deixa o intervalo no lugar. O ledger vai para `sync_ledger` com `platform = 'tray'`. Não cria `sync_jobs`.
+
+UTM fica vazio. Cupom sai de `coupon.code` ou de `discount_coupon` no formato `codigo/valor`. Canal é `point_sale`. O catálogo (SKU, slug, imagem, categoria) já vem no `/complete`.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-tray-day.mjs`. O processo C# não abre o banco online.
+
+- Comac, 4 dez 2026: 5 pedidos, 8 itens, 7 SKUs. Iguais ao online no id, status, descrição, canal, totais, cupom e itens.
+
+## 10. Rodada de desempenho — 6 dez 2026
+
+Nenhum teto documentado subiu e nenhum campo gravado mudou. O ganho vem de
+desperdício eliminado e de estágios que passaram a se sobrepor.
+
+**Fundação compartilhada (todas as plataformas)**
+
+- `Core/Http/SyncHttp.cs`: `SocketsHttpHandler` único, com gzip/deflate/brotli,
+  HTTP/2 em `RequestVersionOrLower`, pool com vida de 5 min e
+  `MaxConnectionsPerServer` por plataforma (VTEX 512, as outras 32). O handler
+  padrão do .NET não manda `Accept-Encoding`; o `fetch` do Node manda. Onde o TS
+  baixava comprimido, o C# baixava cru.
+- `Core/Threading/TaskMap.cs`: saiu de dentro do fetcher da VTEX, virou público e
+  passou a usar `Parallel.ForEachAsync`. Preserva a ordem do índice — é isso que
+  mantém o `Dedupe` de cada plataforma escolhendo as mesmas linhas.
+- `Core/Limits/RateGate.cs`: token bucket com rajada, janela por minuto e AIMD.
+  Libera o semáforo antes do `Task.Delay`, aceita `Retry-After` e os headers de
+  saldo da Nuvemshop, e o fator adaptativo nunca passa de 1, então o teto
+  documentado é limite superior absoluto.
+- `Host/SyncCli.cs`: Ctrl-C cancela o run; o segundo mata. O token não desce para
+  o caminho de escrita — o dia que já entrou na persistência termina.
+- Histórico de cliente saiu do caminho crítico: `PersistAsync` recebe
+  `syncCustomerHistory: false` no laço de dias e os seis CLIs chamam
+  `SyncCustomerHistoryAsync` uma vez, no fim. A rotina é de escopo de conta e
+  idempotente; antes um backfill de 365 dias a repetia 365 vezes atrás do gate
+  de escrita.
+
+**Páginas em paralelo, sempre sob o limitador**
+
+| Plataforma | O que mudou |
+|---|---|
+| Tray | `paging.total` define a última página; as demais saem em paralelo (`PageConcurrency = 4`). `DetailConcurrency` subiu de 4 para 8 — quem manda continua sendo o balde de 150/min. Novo: contabilidade do orçamento diário, que para em 9 mil das 10 mil requisições da loja. |
+| Uappi | `info.total` define os offsets; eles saem em paralelo (`PageConcurrency = 6`) a 120/min na lista e 60/min no detalhe. |
+| Uoou | páginas 2..`pages` em paralelo dentro de 3/s. As taxonomias também, e a listagem externa passou a paginar — antes parava na página 1 e perdia taxons em silêncio. |
+| Nuvemshop | o cursor `Link` continua sequencial, porque não dá para saber a próxima URL sem ter a anterior. Só o caminho por número de página adianta um lote de 4, dentro da rajada de 40. |
+
+Em todos, uma página curta no meio encerra a leitura ali, como o laço sequencial
+fazia, para que o total listado não mude.
+
+**VTEX — os tetos ficaram iguais**
+
+`PageSize = 100`, `PageLimit = 30`, `PageConcurrency = 8`, `DetailConcurrency = 22`,
+`SkuConcurrency = 60`, `ProductLinkConcurrency = 32`: nenhum mudou. O ganho veio de:
+
+- `VtexProductLinkCache`, espelhando o `VtexSkuCache`, vivo o run inteiro. Num
+  backfill de 30 dias o mesmo `productId` era buscado 30 vezes.
+- Pipeline: à medida que cada detalhe chega e passa pelo filtro de vitrine, seus
+  SKUs e productIds já são pedidos, pelos mesmos portões. O passe determinístico
+  que define o resultado continua idêntico; ele só encontra tudo em cache.
+- A listagem deixou de clonar o `JsonDocument`: `IVtexTransport` ganhou uma
+  leitura projetada, e da listagem só saem `orderId` e `paging.pages`.
+- Um portão único para toda a recursão de divisão de janela. Antes cada ramo
+  abria o seu e a profundidade multiplicava a concorrência real.
+- `AccountTime.Zone` guarda o `TimeZoneInfo` num dicionário. Um dia de 1.300
+  pedidos fazia milhares de `FindSystemTimeZoneById`.
+- **Janela indivisível deixou de mentir.** Quando a janela de 1 s ainda estoura o
+  limite de páginas, o dia volta como parcial no `sync_ledger` em vez de ser
+  marcado como sucesso com um aviso no console.
+
+**Shopify — paginado afinado, Bulk Operations fora de escopo**
+
+- `extensions.cost` passou a ser lido em toda resposta de sucesso e alimenta um
+  balde de pontos; o cliente espera saldo antes da próxima consulta em vez de
+  descobrir o teto por erro.
+- O `pageSize` volta a subir (+25%, teto no valor inicial) depois de três páginas
+  sem estouro de custo. Antes só descia: um pedido grande no começo prendia o dia
+  inteiro em páginas mínimas.
+- O bloco de produto vinha duas vezes por item — em `variant.product` e em
+  `lineItems.product`, cada um com `collections(first: 5)`. Ficou só o de topo. O
+  mapper lê `variant.product ?? line.product`: a expressão é a mesma, o primeiro
+  operando é que passa a ser nulo.
+- **Pedido com mais de 50 itens deixou de ser truncado.** `lineItems.pageInfo` era
+  pedido e nunca lido; agora o resto dos itens vem numa consulta complementar.
+
+**Caminho de escrita**
+
+- Pedidos e filhos numa transação só: acabou a janela em que um pedido existia
+  sem item.
+- O delete de filhos de GUIDs recém-criados saiu — por construção eles não têm
+  filhos.
+- `Sql.RetryAsync` passou a cobrir 1205 (lock wait timeout) e os transientes de
+  conexão, além do deadlock 1213.
+- `MinimumPoolSize` / `MaximumPoolSize` explícitos na connection string.
+- Os **dois deletes de pedido continuam**. O plano previa remover o que filtra por
+  `external_order_id` quando há faixa, mas eles não cobrem o mesmo conjunto: a
+  data filtrada na plataforma nem sempre vira `ordered_at`, e um pedido com a
+  mesma chave fora da janela só é apagado pelo segundo. A redundância custa um
+  SELECT por dia; a duplicata custaria uma linha errada.
+- `SyncLedgerStore` continua abrindo a própria conexão. Com o pool configurado,
+  reaproveitar uma conexão de escrita não mede nada e mexeria nos seis CLIs.
+- `persistGate` continua em **1**: a classificação novo/recorrente depende da
+  ordem dos pedidos.
+
+**Limpeza**
+
+`ParseJson` da Uappi e da Uoou agora capturam `JsonException` — corpo malformado
+virava seis retentativas. O `catch (AggregateException)` do fetcher da Tray era
+código morto e saiu. As concorrências de dia da Uappi (3) e da Uoou (2) saíram
+dos CLIs para os respectivos `*Rules`, com os mesmos valores.
+
+**O que já foi conferido e o que falta**
+
+`dotnet test` passa com 123 testes, com o MySQL local no ar (127.0.0.1:3307).
+
+Conferido localmente: `EcommercePersistLocalTests` cria uma conta de teste no
+banco local, grava o mesmo dia quatro vezes — duas passagens idênticas, uma com
+faixa de replace e uma com o dia encolhido — e confere a contagem de pedidos,
+itens e cupons a cada passagem. É o cenário em que um delete removido por engano
+apareceria como duplicata, e é a conferência que a Fase 6 pedia. A conta de teste
+é removida no fim; a linha de base das contas reais (1.312 VTEX, 4 Shopify, 38
+Uappi, 35 Uoou, 5 Nuvemshop, 5 Tray; 5.552 itens e 243 cupons) segue intacta.
+
+Pendente, porque depende de chamar as APIs das plataformas em produção: reproduzir
+os sete dias conferidos com os scripts de `scripts/` e comparar o
+`ecommerce_orders` local ignorando a coluna `id`, o backfill curto de 3 dias na
+VTEX e o Ctrl-C no meio de um run. A coleta da Uappi, em particular, revoga o JWT
+que o sync do Next usa em produção.
+
+## 11. GA4 — coleta escrita, ainda sem dia real
+
+Disparo manual, sem fila. Granularidade diária: o planner do Next não cria job horário de GA4, e a coluna `hour` fica `-1`. O dia corrente em UTC não entra.
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- ga4 --account ID --from YYYY-MM-DD --to YYYY-MM-DD
+```
+
+Cobre o que `src/lib/sync/ga4-sync.ts` grava num dia: `ga4_source_metrics`, `ga4_event_metrics`, `ga4_transactions` e `ga4_transaction_items`. Transações e itens só saem se a conta é `ecommerce`. Sem evento selecionado, o relatório de eventos não sai. O filtro de path/location vale só para stream web; stream de app passa inteiro. Campanha `(not set)` vira string vazia. `transactionId` e item `(not set)` não são gravados. Todo dia pedido é apagado e regravado, mesmo sem linha. O ledger vai para `sync_ledger` com `platform = 'ga4'`. Não cria `sync_jobs`. `ga4_product_event_daily` continua fora: o sync do Next também não a escreve. O backfill de `platform_kind` não roda.
+
+A Data API agrupa em `(other)` o que não cabe na resposta e liga `dataLossFromOtherRow`. Paginar não recupera isso. O sync do Next grava o que veio. Aqui a resposta incompleta é descartada. Origem e eventos tentam um bloco de até 7 dias; se vier `(other)`, o bloco cai e cada dia é repartido. Transações e itens já nascem por dia e, com mais de um stream, por stream. Itens não pedem `sessionSourceMedium` nem `sessionCampaignName`: a tabela não guarda esses campos, e eles empurram o relatório para `(other)`. A repartição segue o script da Lojas Torra: canal e depois prefixo da dimensão de alta cardinalidade, mais o complemento fora de `0-9a-z`. Profundidade 12 e prefixo de 4. Esgotado isso, o dia falha. Não há gravação parcial com `(other)`.
+
+Antes de gravar, a soma tem de fechar com o total do dia: sessões e sessões engajadas na origem, `eventCount` por evento, e a receita das transações menos `transactionId = (not set)`, com tolerância de 0,5% ou 1 unidade. `totalUsers` é gravado como veio e não entra na soma, porque usuário não soma entre origens. Duplicata da mesma transação e stream fica com a última linha.
+
+O portão é de 8 requisições em voo, de 10 da propriedade. Página de 100 mil, parada em 250 mil. `returnPropertyQuota: true`. 429 e 5xx esperam e tentam de novo. Access token renovado em memória a cada 40 minutos, sem persistir. Enquanto um bloco grava, o próximo já pode estar sendo buscado. A gravação em si é uma por vez. Ctrl-C usa o `SyncCli`: o dia em gravação termina; o segundo mata.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-ga4-day.mjs`. O processo C# não abre o banco online. Ainda não rodou: a cota é a mesma da produção. Primeiro um dia fechado de conta pequena, em que a produção não tem `(other)`, linha a linha. Depois um dia de loja grande, a Lojas Torra, em que a repartição precisa rodar. Se o sync atual gravou `(other)` ou perdeu linha, o local pode ter mais pedidos; o diff mostra a diferença em vez de tratar a produção incompleta como gabarito.
+
+`Ga4PersistLocalTests` grava o mesmo dia duas vezes numa conta de teste e depois encolhe o dia. A conta é removida no fim. A linha de base das lojas reais não foi tocada.
+
+## Próxima etapa
+
+Conferir a GA4 num dia real, com o diff acima, e só então seguir para ads, no mesmo casco: disparo manual, gravação só no MySQL local, diff contra um dia já sincronizado.
+
+O agendamento fica por último, depois que as coletas estiverem conferidas. Aí entram fila, planner e dispatcher (`sync-queue.ts`, `sync-planner.ts`, `sync-runner.ts`, `runtime-lock.ts`), a API `POST /v1/syncs` e, só então, o proxy no Next e o cutover. O dispatcher só liga com `Sync:DispatcherEnabled=true`.
+
+## Testes
+
+`dotnet test` cobre estrutura, vetores AES-GCM contra o Node, parse da `DATABASE_URL`, ids de plataforma, JWT ES256 da Apple, o envelope SOAP da Microsoft, as regras VTEX (dia no fuso, desconto, documento, marketplace, classificação e a partição da página 31), as regras Shopify (documento, identidade, busca do dia, página, espera do balde, país e o mapeamento de um pedido), as regras Uappi (data sem fuso, filtro `dataEmissao`, subpedido, variação zero, rateio com frete de fora, URL de vitrine, bonificado e o mapeamento de um pedido), as regras Uoou (página de 50, canal da conta, crédito com frete, flag desligada, Pix que não conta como crédito, data sem fuso e o mapeamento de um pedido), as regras Nuvemshop (página de 200, cursor `Link`, idioma, `app_id` zero, frete zero, hora sem offset em UTC e o mapeamento de um pedido) as regras Tray (página de 50, data no fuso, token dentro da folga, cupom, cancelamento, desconto da linha e o mapeamento de um pedido) e as regras GA4 (dia UTC de hoje fora, filtro web/app, dedupe, tolerância e repartição sem `(other)`). Os testes VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray e GA4 não chamam a API de produção. O cliente GA4 é exercitado com um handler falso. `DatabaseDecryptTests` lê o MySQL local e compara o hash com o Node; não imprime segredo.
+
+A rodada de desempenho acrescentou testes de ordem preservada no `TaskMap.All`,
+do token bucket do `RateGate` (rajada, saturação, 429, recuperação e teto
+absoluto), da contagem de páginas da Tray contra o laço sequencial, dos tetos de
+concorrência contra os limites documentados, da janela VTEX indivisível que volta
+como parcial, da recuperação do `pageSize` da Shopify, da espera por saldo de
+pontos, de um item sem `variant` que mantém produto e coleções, e dos itens além
+dos 50 primeiros, mais a conferência do caminho de escrita contra o MySQL
+local. A coleta GA4 acrescentou as regras do dia (filtro web/app, dedupe, tolerância e repartição de `(other)`), o cliente que pagina e refresca o token num 401, o bloco de 7 dias que permanece numa chamada quando a resposta vem completa, a repartição de transação por canal, o item sem origem na query, e a regravação do dia no MySQL local. São 123 no total.
+
+A sonda ao vivo não entra no `dotnet test`, para não revogar token da Uappi a cada execução. Rodar `GET /v1/connections` de propósito.

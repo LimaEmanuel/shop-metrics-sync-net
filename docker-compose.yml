@@ -1,0 +1,30 @@
+name: mkt-sync
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: mkt-sync-mysql
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: local-root
+      MYSQL_DATABASE: mkt_sync
+      MYSQL_USER: mkt
+      MYSQL_PASSWORD: mkt
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --local-infile=0
+      - --max-allowed-packet=256M
+    volumes:
+      - mkt-sync-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
+volumes:
+  mkt-sync-mysql:

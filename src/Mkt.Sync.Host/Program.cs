@@ -1,0 +1,88 @@
+using Mkt.Sync.Adapters.Probes;
+using Mkt.Sync.Core;
+using Mkt.Sync.Core.Crypto;
+using Mkt.Sync.Host.Api;
+using Mkt.Sync.Host.Hosting;
+using Mkt.Sync.Host.Ga4;
+using Mkt.Sync.Host.Nuvemshop;
+using Mkt.Sync.Host.Shopify;
+using Mkt.Sync.Host.Tray;
+using Mkt.Sync.Host.Uappi;
+using Mkt.Sync.Host.Uoou;
+using Mkt.Sync.Host.Vtex;
+using Mkt.Sync.Persistence;
+
+if (args.Length > 0 && args[0].Equals("vtex", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await VtexSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("shopify", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await ShopifySyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("uappi", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await UappiSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("uoou", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await UoouSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("nuvemshop", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await NuvemshopSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("tray", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await TraySyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("ga4", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await Ga4SyncCli.RunAsync(args);
+    return;
+}
+
+var builder = WebApplication.CreateBuilder(args);
+
+var env = DashboardEnvironment.LoadFrom(builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(new SyncDatabase(env.GetValueOrDefault("DATABASE_URL")));
+builder.Services.AddSingleton(new TokenProtector(env.GetValueOrDefault("ENCRYPTION_KEY")));
+builder.Services.AddSingleton<AccountConnectionReader>();
+builder.Services.AddHttpClient<AccountConnectionProbe>(client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHostedService<DispatcherWorker>();
+
+var app = builder.Build();
+
+app.UseHttpsRedirection();
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok", service = SyncEngine.Name }));
+ConnectionEndpoints.Map(app);
+
+app.MapGet("/health/ready", async (SyncDatabase database, TokenProtector protector, CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var report = await ReadyCheck.RunAsync(database, protector, cancellationToken);
+        return Results.Ok(report);
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        return Results.Json(
+            new { status = "error", message = ex.Message },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
+app.Run();
