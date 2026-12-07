@@ -37,7 +37,7 @@ public sealed class Ga4AccountStore
                        a.ga4_filter_type, a.ga4_filter_value, a.ga4_web_stream_id,
                        g.client_id, g.client_secret, g.refresh_token, g.status
                 FROM accounts a
-                JOIN google_connections g ON g.id = a.google_connection_id
+                JOIN google_connections g ON g.id COLLATE utf8mb4_unicode_ci = a.google_connection_id
                 WHERE a.id = @p0
                 LIMIT 1
                 """,

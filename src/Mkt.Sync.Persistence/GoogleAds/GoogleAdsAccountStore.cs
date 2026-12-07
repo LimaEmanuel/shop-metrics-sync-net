@@ -36,7 +36,7 @@ public sealed class GoogleAdsAccountStore
                 SELECT a.id, a.name, a.google_ads_customer_id, a.google_ads_login_customer_id,
                        g.client_id, g.client_secret, g.developer_token, g.refresh_token, g.status
                 FROM accounts a
-                JOIN google_connections g ON g.id = a.google_connection_id
+                JOIN google_connections g ON g.id COLLATE utf8mb4_unicode_ci = a.google_connection_id
                 WHERE a.id = @p0
                 LIMIT 1
                 """,

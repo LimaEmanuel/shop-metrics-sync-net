@@ -9,8 +9,9 @@ O motor de ingestão sai do Next.js e vira uma aplicação .NET, testada sozinha
 - **Agora (fase 1):** provar a coleta de cada plataforma no .NET, com disparo manual, antes de agendar. O Next segue dono da fila em produção.
 - **VTEX, Shopify, Uappi, Uoou, Nuvemshop e Tray:** a coleta está completa e conferida num dia real. Pedidos, itens, cupons, catálogo, identidade, histórico de cliente e ledger do dia. Sem planner e sem cron. A Uappi não copia o protocolo das outras: JWT que se revoga, dia civil sem fuso, subpedido e desconto rateado. A Uoou também não: `channelCode` autentica mas a lista traz todos os canais, e o crédito de troca só sai da receita quando a conta pede. A Nuvemshop também não: a página segue o header `Link`, o pedido já vem completo e o dia não é apagado. A Tray também não: o token vai na query, cada pedido pede `/complete`, e o dia completo substitui o intervalo.
 - **GA4:** a coleta diária está escrita, com teste, e ainda não foi conferida contra um dia real.
-- **Google Ads:** a coleta diária e a horária estão escritas. `dotnet test` passou com 134 testes em 6 dez 2026 e não chamou a API. A conferência contra um dia real ainda não rodou: a cota de 15 mil operações é a mesma da produção. A primeira passagem é um dia fechado, só `--granularity daily`. Meta e as outras redes continuam de fora.
-- **Depois:** conferir GA4 e Google Ads num dia real, e só então as outras redes. O agendamento (fila, planner, dispatcher) entra quando a coleta estiver conferida. Aí o Next vira proxy e o cutover é um flip único.
+- **Google Ads:** a coleta diária e a horária estão escritas. A conferência contra um dia real ainda não rodou: a cota de 15 mil operações é a mesma da produção. A primeira passagem é um dia fechado, só `--granularity daily`.
+- **Meta Ads:** a coleta diária e a horária estão escritas. `dotnet test` passou com 162 testes em 6 dez 2026 e não chamou a Graph API. A cota de uso (`X-Business-Use-Case-Usage`) é a mesma da produção. A primeira passagem é um dia fechado, só `--granularity daily`. O horário está no mesmo coletor; o padrão do CLI é só o diário. TikTok e as outras redes continuam de fora.
+- **Depois:** conferir GA4, Google Ads e Meta num dia real, e só então as outras redes. O agendamento (fila, planner, dispatcher) entra quando a coleta estiver conferida. Aí o Next vira proxy e o cutover é um flip único.
 
 Não criar repositório git próprio ainda. Não alterar rotas, crons ou `src/lib/sync/` do Next nesta fase.
 
@@ -35,9 +36,9 @@ O host lê `ENCRYPTION_KEY` do `.env` e do `.env.local` do dashboard. `DATABASE_
 
 O MySQL local sobe com `docker compose up -d` em `mkt-sync/` (imagem `mysql:8.4`, porta `127.0.0.1:3307`, banco `mkt_sync`). Não há script neste projeto que abra o MySQL de produção.
 
-A sonda e o health continuam em sessão `READ ONLY`. A coleta VTEX, a Shopify, a Uappi, a Uoou, a Nuvemshop, a Tray, a GA4 e a do Google Ads gravam no mesmo MySQL local, por uma sessão de escrita que também recusa host que não seja loopback. O Next.js não usa esse banco.
+A sonda e o health continuam em sessão `READ ONLY`. A coleta VTEX, a Shopify, a Uappi, a Uoou, a Nuvemshop, a Tray, a GA4, a do Google Ads e a do Meta gravam no mesmo MySQL local, por uma sessão de escrita que também recusa host que não seja loopback. O Next.js não usa esse banco.
 
-Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa. A coleta da Tray não chama `GET /auth`: renovar rotaciona o refresh token que o Next ainda usa. Uappi revoga o JWT anterior. A Uoou não rotaciona o token, mas o teto de 3 req/s e 180 req/min é do token e é compartilhado com o sync do Next. A Nuvemshop também não rotaciona o token, mas o balde de 40 requisições, com recarga de 2/s, é da loja e é compartilhado com o sync do Next. O teto da Tray é 180 req/min e 10 mil req/dia por loja; o coletor para em 150/min. A GA4 renova o access token do Google em memória e não grava: isso não gira o refresh token. A cota da propriedade (10 requisições simultâneas e os tokens da Data API) é a mesma que o sync do Next usa; o coletor deixa 2 vagas. O Google Ads também renova o access token em memória. Cada searchStream conta 1 das 15 mil operações/dia do developer token, as mesmas da produção; o coletor para em 2.000. O banco local não protege contra isso.
+Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa. A coleta da Tray não chama `GET /auth`: renovar rotaciona o refresh token que o Next ainda usa. Uappi revoga o JWT anterior. A Uoou não rotaciona o token, mas o teto de 3 req/s e 180 req/min é do token e é compartilhado com o sync do Next. A Nuvemshop também não rotaciona o token, mas o balde de 40 requisições, com recarga de 2/s, é da loja e é compartilhado com o sync do Next. O teto da Tray é 180 req/min e 10 mil req/dia por loja; o coletor para em 150/min. A GA4 renova o access token do Google em memória e não grava: isso não gira o refresh token. A cota da propriedade (10 requisições simultâneas e os tokens da Data API) é a mesma que o sync do Next usa; o coletor deixa 2 vagas. O Google Ads também renova o access token em memória. Cada searchStream conta 1 das 15 mil operações/dia do developer token, as mesmas da produção; o coletor para em 2.000. O Meta não renova o token: o access token de `meta_connections` é o mesmo que o sync do Next usa, e o header `X-Business-Use-Case-Usage` é cota de tempo de processamento por app e negócio, compartilhada. O coletor espera o tempo anunciado em vez de insistir. O banco local não protege contra isso.
 
 ## O que já funciona
 
@@ -45,10 +46,10 @@ Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa.
 
 | Projeto | Papel |
 |---|---|
-| `src/Mkt.Sync.Host` | API + `Hosting/DispatcherWorker`, mais os CLIs de loja, o `ga4` e o `google-ads` |
-| `src/Mkt.Sync.Core` | Crypto, contratos de conexão, dia no fuso, classificação de cliente e regras VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4 e Google Ads. Fila, planner e dispatcher ainda não existem |
-| `src/Mkt.Sync.Persistence` | MySQL (MySqlConnector 3.0). Leitura de contas e a gravação local dos pedidos, do dia GA4 e do dia Google Ads, com a plataforma no `INSERT` |
-| `src/Mkt.Sync.Adapters` | Sondas por plataforma, a coleta OMS/catálogo da VTEX, a Admin GraphQL da Shopify, a REST v2 da Uappi, a REST v1 da Uoou, a REST v1 da Nuvemshop, a web_api da Tray, a Data API do GA4 e o searchStream do Google Ads |
+| `src/Mkt.Sync.Host` | API + `Hosting/DispatcherWorker`, mais os CLIs de loja, o `ga4`, o `google-ads` e o `meta` |
+| `src/Mkt.Sync.Core` | Crypto, contratos de conexão, dia no fuso, classificação de cliente e regras VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4, Google Ads e Meta. Fila, planner e dispatcher ainda não existem |
+| `src/Mkt.Sync.Persistence` | MySQL (MySqlConnector 3.0). Leitura de contas e a gravação local dos pedidos, do dia GA4, do dia Google Ads e do dia Meta, com a plataforma no `INSERT` |
+| `src/Mkt.Sync.Adapters` | Sondas por plataforma, a coleta OMS/catálogo da VTEX, a Admin GraphQL da Shopify, a REST v2 da Uappi, a REST v1 da Uoou, a REST v1 da Nuvemshop, a web_api da Tray, a Data API do GA4, o searchStream do Google Ads e a Graph v25 do Meta |
 | `tests/Mkt.Sync.Tests` | xUnit |
 
 ### 2. Decrypt e banco
@@ -380,17 +381,50 @@ Conferência só de leitura contra a produção. O processo C# não abre o banco
 node mkt-sync/scripts/diff-google-ads-day.mjs --account ID --date YYYY-MM-DD
 ```
 
-`GoogleAdsPersistLocalTests` grava o mesmo dia duas vezes, encolhe o dia, grava o horário sem apagar o diário e acrescenta o criativo sem perder `channelSubType`. A conta de teste é removida no fim. Em 6 dez 2026, `dotnet test mkt-sync/Mkt.Sync.sln` passou com 134 testes. Nenhum deles chama a API do Google Ads.
+`GoogleAdsPersistLocalTests` grava o mesmo dia duas vezes, encolhe o dia, grava o horário sem apagar o diário e acrescenta o criativo sem perder `channelSubType`. A conta de teste é removida no fim. Em 6 dez 2026, `dotnet test mkt-sync/Mkt.Sync.sln` passou com 162 testes. Nenhum deles chama a API do Google Ads nem a Graph API do Meta.
+
+## 13. Meta Ads — coleta escrita, ainda sem dia real
+
+Disparo manual, sem fila. O padrão é só o diário. O horário entra com `--granularity hourly` ou `both`. No `both`, o diário termina antes.
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- meta --account ID --from YYYY-MM-DD --to YYYY-MM-DD [--granularity daily|hourly|both]
+```
+
+Cobre o que `src/lib/sync/adapters/meta-ads.ts` grava. O diário é insight de anúncio, em blocos de até 7 dias, com actions na mesma chamada, quartis de vídeo e ThruPlay quando há view ou quartil. Entidades vêm de `/?ids=` (campanha, conjunto e anúncio). Contas extras de `account_meta_ad_accounts` entram na mesma conexão, uma de cada vez. Moeda gravada: `BRL`. Compra é `omni_purchase`, com queda para `purchase` e para o pixel. Criativos (texto, imagem, preview) entram no fim e não desfazem o dia; se não fecham, o processo sai com erro. O nome de campanha nas métricas é alinhado uma vez, no fim. Não cria `sync_jobs`.
+
+O dia só substitui `ad_metrics` e `ad_conversion_metrics` (`platform = 'meta'`) quando a paginação acabou, toda conta de anúncio voltou, o lote de entidades cobriu os ids (id apagado pela Meta conta como coberto) e o gasto do nível pedido fecha com o gasto da conta: diferença até `max(1% do gasto da conta, R$ 0,05)`. Se não fechar, a busca se repete sem o filtro `impressions > 0`. Se ainda não fechar, não grava. Dia validado com gasto zero apaga aquela granularidade. O ledger `meta` só no diário: coleta fechada com 2 dias ou mais fica `complete`; hoje e ontem ficam `partial`, porque a atribuição ainda se move. Página faltando, limite ou gasto aberto grava `error` e deixa as métricas como estavam.
+
+"Please reduce the amount of data" não tira quartil. A consulta parte por campanha, depois por conjunto, e o último recurso é o relatório assíncrono (`POST /insights`, espera `Job Completed`, depois as páginas). Job que não completa não grava.
+
+O ritmo é o header `X-Business-Use-Case-Usage`, com um teto local por cima (rajada 4, 2 req/s, 40/min; o fator nunca passa de 1). Em 60% o voo pesado cai para 1. Em 80%, ou com `estimated_time_to_regain_access`, não sai chamada nova até esse tempo mais 15 segundos. Códigos 4, 17, 32, 613 e 80004 repetem a mesma consulta, sem teto de tentativas, até voltar ou até o Ctrl-C. Token 190 e permissão param na hora. Dois blocos diários podem estar em busca; a escrita é uma por vez. Cursor da mesma consulta continua sequencial. Ctrl-C usa o `SyncCli`: o dia que já fechou termina de gravar; a espera de limite é cancelada e esse dia não entra como sucesso.
+
+### Horário
+
+Não é o diário com a hora preenchida. A Meta zera o gasto quando `actions` viajam na mesma chamada do breakdown, então cada dia sai em duas consultas, as duas no nível da campanha, um dia por bloco:
+
+- entrega: impressões, cliques e gasto, com `hourly_stats_aggregated_by_advertiser_time_zone`
+- conversões: `actions` e `action_values`, sem o filtro de impressões
+
+A faixa `14:00:00 - 14:59:59` vira a hora 14. Faixa ilegível derruba o dia. Chave ausente depois que a segunda chamada concluiu é conversão zero. Se a segunda chamada falha, o dia horário não é substituído. O fechamento é o mesmo do diário: paginação inteira nas duas consultas, todas as contas de anúncio, campanha citada de volta no lote, e a soma das horas igual ao gasto da conta na mesma tolerância. Quartis, ThruPlay e criativo ficam no diário. A troca filtra `granularity = 'hourly'`, então o horário não apaga o diário. O horário não escreve ledger: nem sucesso nem falha mudam o `complete`, o `partial` ou o `error` do dia. É o mesmo recorte do sync do Next, em que só o diário marca o dia.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-meta-day.mjs`. O processo C# não abre o banco online. Ainda não rodou: a cota é a mesma da produção. Primeiro um dia fechado, só `--granularity daily`, de uma conta pequena:
+
+```bash
+node mkt-sync/scripts/diff-meta-day.mjs --account ID --date YYYY-MM-DD
+```
+
+`MetaPersistLocalTests` grava o mesmo dia duas vezes, encolhe o dia, apaga o dia validado vazio sem apagar a outra granularidade, grava o criativo e marca `error` no ledger sem apagar a métrica. A conta de teste é removida no fim. Nenhum teste chama `graph.facebook.com`.
 
 ## Próxima etapa
 
-Conferir a GA4 e o Google Ads num dia real, com os diffs, no mesmo casco: disparo manual, gravação só no MySQL local. A primeira passagem do Google Ads é um dia fechado, só diário. Meta e as outras redes ficam para depois.
+Conferir a GA4, o Google Ads e o Meta num dia real, com os diffs, no mesmo casco: disparo manual, gravação só no MySQL local. A primeira passagem de cada um é um dia fechado, só diário. TikTok e as outras redes ficam para depois.
 
 O agendamento fica por último, depois que as coletas estiverem conferidas. Aí entram fila, planner e dispatcher (`sync-queue.ts`, `sync-planner.ts`, `sync-runner.ts`, `runtime-lock.ts`), a API `POST /v1/syncs` e, só então, o proxy no Next e o cutover. O dispatcher só liga com `Sync:DispatcherEnabled=true`.
 
 ## Testes
 
-`dotnet test` cobre estrutura, vetores AES-GCM contra o Node, parse da `DATABASE_URL`, ids de plataforma, JWT ES256 da Apple, o envelope SOAP da Microsoft, as regras VTEX (dia no fuso, desconto, documento, marketplace, classificação e a partição da página 31), as regras Shopify (documento, identidade, busca do dia, página, espera do balde, país e o mapeamento de um pedido), as regras Uappi (data sem fuso, filtro `dataEmissao`, subpedido, variação zero, rateio com frete de fora, URL de vitrine, bonificado e o mapeamento de um pedido), as regras Uoou (página de 50, canal da conta, crédito com frete, flag desligada, Pix que não conta como crédito, data sem fuso e o mapeamento de um pedido), as regras Nuvemshop (página de 200, cursor `Link`, idioma, `app_id` zero, frete zero, hora sem offset em UTC e o mapeamento de um pedido) as regras Tray (página de 50, data no fuso, token dentro da folga, cupom, cancelamento, desconto da linha e o mapeamento de um pedido) e as regras GA4 (dia UTC de hoje fora, filtro web/app, dedupe, tolerância e repartição sem `(other)`) e as regras Google Ads (bloco de 7, campanha coberta, rollup horário, cota e orçamento). Os testes VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4 e Google Ads não chamam a API de produção. O cliente GA4 e o do Google Ads são exercitados com um handler falso. `DatabaseDecryptTests` lê o MySQL local e compara o hash com o Node; não imprime segredo.
+`dotnet test` cobre estrutura, vetores AES-GCM contra o Node, parse da `DATABASE_URL`, ids de plataforma, JWT ES256 da Apple, o envelope SOAP da Microsoft, as regras VTEX (dia no fuso, desconto, documento, marketplace, classificação e a partição da página 31), as regras Shopify (documento, identidade, busca do dia, página, espera do balde, país e o mapeamento de um pedido), as regras Uappi (data sem fuso, filtro `dataEmissao`, subpedido, variação zero, rateio com frete de fora, URL de vitrine, bonificado e o mapeamento de um pedido), as regras Uoou (página de 50, canal da conta, crédito com frete, flag desligada, Pix que não conta como crédito, data sem fuso e o mapeamento de um pedido), as regras Nuvemshop (página de 200, cursor `Link`, idioma, `app_id` zero, frete zero, hora sem offset em UTC e o mapeamento de um pedido) as regras Tray (página de 50, data no fuso, token dentro da folga, cupom, cancelamento, desconto da linha e o mapeamento de um pedido) e as regras GA4 (dia UTC de hoje fora, filtro web/app, dedupe, tolerância e repartição sem `(other)`), as regras Google Ads (bloco de 7, campanha coberta, rollup horário, cota e orçamento) e as regras Meta (bloco de 7, espera de limite, quartil que permanece no split, `omni_purchase`, gasto que não fecha, actions horárias, ThruPlay e id apagado). Os testes VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4 e Google Ads não chamam a API de produção. O cliente GA4 e o do Google Ads são exercitados com um handler falso. `DatabaseDecryptTests` lê o MySQL local e compara o hash com o Node; não imprime segredo.
 
 A rodada de desempenho acrescentou testes de ordem preservada no `TaskMap.All`,
 do token bucket do `RateGate` (rajada, saturação, 429, recuperação e teto
@@ -399,6 +433,6 @@ concorrência contra os limites documentados, da janela VTEX indivisível que vo
 como parcial, da recuperação do `pageSize` da Shopify, da espera por saldo de
 pontos, de um item sem `variant` que mantém produto e coleções, e dos itens além
 dos 50 primeiros, mais a conferência do caminho de escrita contra o MySQL
-local. A coleta GA4 acrescentou as regras do dia (filtro web/app, dedupe, tolerância e repartição de `(other)`), o cliente que pagina e refresca o token num 401, o bloco de 7 dias que permanece numa chamada quando a resposta vem completa, a repartição de transação por canal, o item sem origem na query, e a regravação do dia no MySQL local. A coleta Google Ads acrescentou blocos de 7 e de 1, campanha coberta que não duplica, rollup horário, hora inválida, quartil só no anúncio diário, categoria `funnel`, linha zerada, as quatro consultas em paralelo, o 401 que renova uma vez, a cota que não dispara o bloco seguinte, o orçamento que recusa um bloco de 4 quando restam 3, e a regravação do dia no MySQL local sem apagar a outra granularidade. São 134 no total.
+local. A coleta GA4 acrescentou as regras do dia (filtro web/app, dedupe, tolerância e repartição de `(other)`), o cliente que pagina e refresca o token num 401, o bloco de 7 dias que permanece numa chamada quando a resposta vem completa, a repartição de transação por canal, o item sem origem na query, e a regravação do dia no MySQL local. A coleta Google Ads acrescentou blocos de 7 e de 1, campanha coberta que não duplica, rollup horário, hora inválida, quartil só no anúncio diário, categoria `funnel`, linha zerada, as quatro consultas em paralelo, o 401 que renova uma vez, a cota que não dispara o bloco seguinte, o orçamento que recusa um bloco de 4 quando restam 3, e a regravação do dia no MySQL local sem apagar a outra granularidade. A coleta Meta acrescentou a espera do header de uso e do código 80004, a página que quebra no meio, o gasto que não fecha, as actions horárias e o ThruPlay que não gravam, o split por campanha sem tirar quartil, o relatório assíncrono que só entra com `Job Completed`, a segunda conta de anúncio que segura a primeira, o dia fechado de um bloco que grava sozinho, e a regravação no MySQL local com o horário sem apagar o diário. São 162 no total.
 
 A sonda ao vivo não entra no `dotnet test`, para não revogar token da Uappi a cada execução. Rodar `GET /v1/connections` de propósito.

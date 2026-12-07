@@ -46,6 +46,7 @@ public sealed class SyncDatabase
         try
         {
             await connection.OpenAsync(cancellationToken);
+            await PrepareAsync(connection, readOnly: false, cancellationToken);
             return connection;
         }
         catch
@@ -78,6 +79,21 @@ public sealed class SyncDatabase
         return found;
     }
 
+    /// <summary>
+    /// accounts.id está em utf8mb4_unicode_ci. O padrão do MySQL 8.4 para uma
+    /// conexão utf8mb4 é utf8mb4_0900_ai_ci, e a comparação dos dois estoura.
+    /// </summary>
+    private static async Task PrepareAsync(MySqlConnection connection, bool readOnly, CancellationToken cancellationToken)
+    {
+        await using (var names = new MySqlCommand("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci", connection))
+            await names.ExecuteNonQueryAsync(cancellationToken);
+        if (!readOnly)
+            return;
+
+        await using var session = new MySqlCommand("SET SESSION TRANSACTION READ ONLY", connection);
+        await session.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private async Task<MySqlConnection> OpenReadOnlyAsync(CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_databaseUrl))
@@ -87,8 +103,7 @@ public sealed class SyncDatabase
         try
         {
             await connection.OpenAsync(cancellationToken);
-            await using var session = new MySqlCommand("SET SESSION TRANSACTION READ ONLY", connection);
-            await session.ExecuteNonQueryAsync(cancellationToken);
+            await PrepareAsync(connection, readOnly: true, cancellationToken);
             return connection;
         }
         catch
