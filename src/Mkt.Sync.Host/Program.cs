@@ -9,7 +9,9 @@ using Mkt.Sync.Host.Meta;
 using Mkt.Sync.Host.Nuvemshop;
 using Mkt.Sync.Host.Shopify;
 using Mkt.Sync.Host.AppleAds;
+using Mkt.Sync.Host.AppsFlyer;
 using Mkt.Sync.Host.RtbHouse;
+using Mkt.Sync.Host.Pinterest;
 using Mkt.Sync.Host.TikTok;
 using Mkt.Sync.Host.Tray;
 using Mkt.Sync.Host.Uappi;
@@ -74,6 +76,18 @@ if (args.Length > 0 && args[0].Equals("meta", StringComparison.OrdinalIgnoreCase
 if (args.Length > 0 && args[0].Equals("tiktok", StringComparison.OrdinalIgnoreCase))
 {
     Environment.ExitCode = await TikTokSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("pinterest", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await PinterestSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("appsflyer", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await AppsFlyerSyncCli.RunAsync(args);
     return;
 }
 
