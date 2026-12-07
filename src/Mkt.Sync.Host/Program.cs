@@ -9,6 +9,7 @@ using Mkt.Sync.Host.Merchant;
 using Mkt.Sync.Host.Meta;
 using Mkt.Sync.Host.Nuvemshop;
 using Mkt.Sync.Host.Shopify;
+using Mkt.Sync.Host.TikTok;
 using Mkt.Sync.Host.Tray;
 using Mkt.Sync.Host.Uappi;
 using Mkt.Sync.Host.Uoou;
@@ -72,6 +73,12 @@ if (args.Length > 0 && args[0].Equals("merchant", StringComparison.OrdinalIgnore
 if (args.Length > 0 && args[0].Equals("meta", StringComparison.OrdinalIgnoreCase))
 {
     Environment.ExitCode = await MetaSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("tiktok", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await TikTokSyncCli.RunAsync(args);
     return;
 }
 
