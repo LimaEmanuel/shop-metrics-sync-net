@@ -5,7 +5,6 @@ using Mkt.Sync.Host.Api;
 using Mkt.Sync.Host.Hosting;
 using Mkt.Sync.Host.Ga4;
 using Mkt.Sync.Host.GoogleAds;
-using Mkt.Sync.Host.Merchant;
 using Mkt.Sync.Host.Meta;
 using Mkt.Sync.Host.Nuvemshop;
 using Mkt.Sync.Host.Shopify;
@@ -65,12 +64,6 @@ if (args.Length > 0 && args[0].Equals("google-ads", StringComparison.OrdinalIgno
     return;
 }
 
-if (args.Length > 0 && args[0].Equals("merchant", StringComparison.OrdinalIgnoreCase))
-{
-    Environment.ExitCode = await MerchantSyncCli.RunAsync(args);
-    return;
-}
-
 if (args.Length > 0 && args[0].Equals("meta", StringComparison.OrdinalIgnoreCase))
 {
     Environment.ExitCode = await MetaSyncCli.RunAsync(args);
@@ -104,6 +97,7 @@ app.UseHttpsRedirection();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = SyncEngine.Name }));
 ConnectionEndpoints.Map(app);
+MerchantEndpoints.Map(app);
 
 app.MapGet("/health/ready", async (SyncDatabase database, TokenProtector protector, CancellationToken cancellationToken) =>
 {

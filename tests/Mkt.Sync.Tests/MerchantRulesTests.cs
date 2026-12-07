@@ -7,36 +7,10 @@ namespace Mkt.Sync.Tests;
 public class MerchantRulesTests
 {
     [Fact]
-    public void Blocks_are_seven_contiguous_days()
-    {
-        var days = Enumerable.Range(0, 8)
-            .Select(offset => new DateOnly(2026, 1, 1).AddDays(offset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
-            .ToArray();
-
-        var blocks = MerchantRules.Blocks(days);
-        var gapped = MerchantRules.Blocks(["2026-01-01", "2026-01-02", "2026-01-04"]);
-
-        Assert.Equal(2, blocks.Count);
-        Assert.Equal(7, blocks[0].Count);
-        Assert.Equal(["2026-01-08"], blocks[1]);
-        Assert.Equal(2, gapped.Count);
-        Assert.Equal(["2026-01-01", "2026-01-02"], gapped[0]);
-    }
-
-    [Fact]
-    public void Recent_days_stay_partial()
-    {
-        var now = new DateTime(2026, 3, 10, 15, 0, 0, DateTimeKind.Utc);
-        Assert.Equal("partial", MerchantRules.CompletionStatus("2026-03-10", now));
-        Assert.Equal("partial", MerchantRules.CompletionStatus("2026-03-09", now));
-        Assert.Equal("complete", MerchantRules.CompletionStatus("2026-03-08", now));
-    }
-
-    [Fact]
     public void Queries_use_merchant_api_views_without_content_api_prefixes()
     {
-        var totals = MerchantRules.PerformanceQuery("2026-01-01", "2026-01-07", products: false);
-        var products = MerchantRules.PerformanceQuery("2026-01-01", "2026-01-07", products: true);
+        var totals = MerchantRules.PerformanceQuery("2026-01-01", "2026-01-07");
+        var products = MerchantRules.TopProductsQuery("2026-01-01", "2026-01-07", "ctr");
 
         Assert.Contains("FROM product_performance_view", totals, StringComparison.Ordinal);
         Assert.Contains("marketing_method", totals, StringComparison.Ordinal);
@@ -46,12 +20,33 @@ public class MerchantRulesTests
         Assert.DoesNotContain("metrics.", totals, StringComparison.Ordinal);
         Assert.DoesNotContain("MerchantPerformanceView", totals, StringComparison.Ordinal);
         Assert.Contains("offer_id", products, StringComparison.Ordinal);
-        Assert.Contains("impressions > 0", products, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY click_through_rate DESC", products, StringComparison.Ordinal);
+        Assert.DoesNotContain("SELECT date", products, StringComparison.Ordinal);
         Assert.Contains("price_competitiveness_product_view", MerchantRules.PriceQuery(), StringComparison.Ordinal);
         Assert.Contains("report_country_code = 'BR'", MerchantRules.PriceQuery(), StringComparison.Ordinal);
         Assert.Contains("best_sellers_product_cluster_view", MerchantRules.BestSellersQuery(), StringComparison.Ordinal);
         Assert.Contains("WEEKLY", MerchantRules.BestSellersQuery(), StringComparison.Ordinal);
         Assert.Contains("NOT_ELIGIBLE_OR_DISAPPROVED", MerchantRules.DisapprovedProductsQuery(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Daily_totals_sum_methods_and_ctr_is_a_percent()
+    {
+        var days = MerchantRules.Daily(
+        [
+            new MerchantMetricRow("2026-01-02", "ADS", 10, 2, null, null, null, null),
+            new MerchantMetricRow("2026-01-02", "ORGANIC", 10, 0, null, 1.5m, 1.5m, "BRL"),
+            new MerchantMetricRow("2026-01-03", "ADS", 5, 1, null, null, null, null),
+        ]);
+
+        Assert.Equal(2, days.Count);
+        Assert.Equal(20, days[0].Impressions);
+        Assert.Equal(10m, days[0].Ctr);
+        Assert.Equal(1.5m, days[0].Conversions);
+        var totals = MerchantRules.Sum(days);
+        Assert.Equal(25, totals.Impressions);
+        Assert.Equal(3, totals.Clicks);
+        Assert.Equal(12m, totals.Ctr);
     }
 
     [Fact]
@@ -100,7 +95,7 @@ public class MerchantRulesTests
     }
 
     [Fact]
-    public void Products_keep_only_rows_with_impressions_and_sum_duplicates()
+    public void Top_products_sum_the_same_offer_across_days()
     {
         using var document = JsonDocument.Parse(
             """
@@ -137,25 +132,13 @@ public class MerchantRulesTests
             ]
             """);
 
-        var rows = MerchantRules.ParseProducts(document.RootElement);
+        var rows = MerchantRules.Top(document.RootElement, "clicks");
         var row = Assert.Single(rows);
         Assert.Equal("sku-1", row.OfferId);
         Assert.Equal("Camisa", row.Title);
         Assert.Equal(5, row.Impressions);
         Assert.Equal(2, row.Clicks);
-    }
-
-    [Fact]
-    public void Stray_date_rejects_the_block()
-    {
-        var totals = new[]
-        {
-            new MerchantMetricRow("2026-01-03", "ADS", 1, 0, null, null, null, null),
-        };
-
-        var error = Assert.Throws<MerchantStrayDateException>(() =>
-            MerchantRules.Partition(["2026-01-02"], totals, []));
-        Assert.Contains("2026-01-03", error.Message, StringComparison.Ordinal);
+        Assert.Equal(40m, row.Ctr);
     }
 
     [Fact]
@@ -270,5 +253,9 @@ public class MerchantRulesTests
         Assert.Equal(10m, row.Price);
         Assert.Equal(8m, row.BenchmarkPrice);
         Assert.Equal("BR", row.CountryCode);
+
+        var view = Assert.Single(MerchantRules.PriceViews([row]));
+        Assert.Equal(25m, view.DiffPct);
+        Assert.Equal("above", view.Status);
     }
 }

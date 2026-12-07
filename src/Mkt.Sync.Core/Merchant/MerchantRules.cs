@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using Mkt.Sync.Core.Ecommerce;
 
 namespace Mkt.Sync.Core.Merchant;
 
@@ -13,13 +12,12 @@ public static class MerchantRules
 {
     public const string Platform = "merchant";
     public const string Country = "BR";
-    public const int BlockDays = 7;
-    public const int BlockConcurrency = 2;
     public const int PageSize = 5_000;
-    public const int MaxPages = 200;
+    public const int MaxPages = 20;
+    public const int TopLimit = 20;
+    public const int PricePageSize = 1_000;
     public const int SamplePageSize = 250;
     public const int BestSellerPageSize = 100;
-    public const int InsertChunk = 500;
     public const int MaxAttempts = 3;
     public const int InFlight = 4;
     public const int MaxSamples = 3;
@@ -38,56 +36,35 @@ public static class MerchantRules
         "DEMAND_GEN_ADS",
     ];
 
-    public static string CompletionStatus(string ymd, DateTime nowUtc)
+    public static string NormalizeSort(string? sortBy)
     {
-        var now = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
-        var today = DateOnly.FromDateTime(now);
-        var day = DateOnly.ParseExact(RequireYmd(ymd), "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        return today.DayNumber - day.DayNumber >= 2 ? "complete" : "partial";
+        var sort = string.IsNullOrWhiteSpace(sortBy) ? "clicks" : sortBy.Trim().ToLowerInvariant();
+        return sort is "clicks" or "impressions" or "ctr"
+            ? sort
+            : throw new ArgumentException("sortBy inválido. Use clicks, impressions ou ctr.");
     }
 
-    public static string Today(string? timezone, DateTime utcNow)
-    {
-        var now = utcNow.Kind == DateTimeKind.Utc ? utcNow : utcNow.ToUniversalTime();
-        var local = TimeZoneInfo.ConvertTimeFromUtc(now, AccountTime.Zone(timezone));
-        return local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    }
-
-    public static IReadOnlyList<IReadOnlyList<string>> Blocks(IReadOnlyList<string> days)
-    {
-        var chunks = new List<IReadOnlyList<string>>();
-        var current = new List<string>();
-        DateOnly? previous = null;
-        foreach (var day in days)
-        {
-            var date = DateOnly.ParseExact(RequireYmd(day), "yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var contiguous = previous is not null && date.DayNumber - previous.Value.DayNumber == 1;
-            if (current.Count > 0 && (!contiguous || current.Count >= BlockDays))
-            {
-                chunks.Add(current);
-                current = [];
-            }
-
-            current.Add(date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            previous = date;
-        }
-
-        if (current.Count > 0)
-            chunks.Add(current);
-        return chunks;
-    }
-
-    public static string PerformanceQuery(string from, string to, bool products)
+    public static string PerformanceQuery(string from, string to)
     {
         var start = RequireYmd(from);
         var end = RequireYmd(to);
-        var fields = products
-            ? "date, marketing_method, offer_id, title, impressions, clicks, click_through_rate, conversions, conversion_value"
-            : "date, marketing_method, impressions, clicks, click_through_rate, conversions, conversion_value";
-        var filter = products
-            ? "date BETWEEN '" + start + "' AND '" + end + "' AND impressions > 0"
-            : "date BETWEEN '" + start + "' AND '" + end + "'";
-        return "SELECT " + fields + " FROM product_performance_view WHERE " + filter;
+        return "SELECT date, marketing_method, impressions, clicks, click_through_rate, conversions, conversion_value "
+            + "FROM product_performance_view WHERE date BETWEEN '" + start + "' AND '" + end + "'";
+    }
+
+    public static string TopProductsQuery(string from, string to, string sortBy)
+    {
+        var start = RequireYmd(from);
+        var end = RequireYmd(to);
+        var order = NormalizeSort(sortBy) switch
+        {
+            "impressions" => "impressions",
+            "ctr" => "click_through_rate",
+            _ => "clicks",
+        };
+        return "SELECT offer_id, title, impressions, clicks, click_through_rate, conversions, conversion_value "
+            + "FROM product_performance_view WHERE date BETWEEN '" + start + "' AND '" + end + "' "
+            + "ORDER BY " + order + " DESC";
     }
 
     public static string PriceQuery()
@@ -118,76 +95,217 @@ public static class MerchantRules
         => message is not null
            && message.Contains("is not registered with the merchant account", StringComparison.OrdinalIgnoreCase);
 
-    public static IReadOnlyList<MerchantDayData> Partition(
-        IReadOnlyList<string> days,
-        IReadOnlyList<MerchantMetricRow> totals,
-        IReadOnlyList<MerchantProductRow> products)
-    {
-        var allowed = new HashSet<string>(days.Select(RequireYmd), StringComparer.Ordinal);
-        var totalsByDay = new Dictionary<string, List<MerchantMetricRow>>(StringComparer.Ordinal);
-        var productsByDay = new Dictionary<string, List<MerchantProductRow>>(StringComparer.Ordinal);
-        foreach (var day in allowed)
-        {
-            totalsByDay[day] = [];
-            productsByDay[day] = [];
-        }
-
-        foreach (var row in totals)
-        {
-            if (!allowed.Contains(row.Date))
-                throw new MerchantStrayDateException(row.Date);
-            totalsByDay[row.Date].Add(row);
-        }
-
-        foreach (var row in products)
-        {
-            if (!allowed.Contains(row.Date))
-                throw new MerchantStrayDateException(row.Date);
-            productsByDay[row.Date].Add(row);
-        }
-
-        return days
-            .Select(RequireYmd)
-            .Select(day => new MerchantDayData(day, DedupeTotals(totalsByDay[day]), DedupeProducts(productsByDay[day])))
-            .ToArray();
-    }
-
     public static IReadOnlyList<MerchantMetricRow> ParseTotals(JsonElement results)
-        => ParsePerformance(results, products: false)
+        => ParsePerformance(results)
             .GroupBy(row => row.Date + "\u001f" + row.MarketingMethod, StringComparer.Ordinal)
             .Select(group => SumTotals(group))
             .ToArray();
 
-    public static IReadOnlyList<MerchantProductRow> ParseProducts(JsonElement results)
+    public static IReadOnlyList<MerchantDailyPoint> Daily(IReadOnlyList<MerchantMetricRow> rows)
+        => rows
+            .Where(row => row.Date.Length > 0)
+            .GroupBy(row => row.Date, StringComparer.Ordinal)
+            .Select(group => Point(group.Key, group))
+            .OrderBy(point => point.Date, StringComparer.Ordinal)
+            .ToArray();
+
+    public static MerchantPerformanceTotals Sum(IReadOnlyList<MerchantDailyPoint> days)
     {
-        var rows = new List<MerchantProductRow>();
+        long impressions = 0;
+        long clicks = 0;
+        decimal conversions = 0;
+        decimal value = 0;
+        foreach (var day in days)
+        {
+            impressions += day.Impressions;
+            clicks += day.Clicks;
+            conversions += day.Conversions;
+            value += day.ConversionValue;
+        }
+
+        return new MerchantPerformanceTotals(impressions, clicks, Percent(clicks, impressions), conversions, value);
+    }
+
+    public static IReadOnlyList<MerchantTopProduct> Top(JsonElement results, string sortBy)
+    {
+        var sort = NormalizeSort(sortBy);
+        var grouped = new Dictionary<string, MutableOffer>(StringComparer.Ordinal);
         foreach (var element in Items(results))
         {
             var view = View(element, "productPerformanceView");
             if (view.ValueKind != JsonValueKind.Object)
                 continue;
-            var date = ReadDate(view, "date");
             var offer = Text(view, "offerId");
-            if (date.Length == 0 || offer.Length == 0)
+            if (offer.Length == 0)
                 continue;
-            if (Long(view, "impressions") <= 0)
-                continue;
+            if (!grouped.TryGetValue(offer, out var row))
+            {
+                row = new MutableOffer(offer);
+                grouped[offer] = row;
+            }
+
+            var title = Text(view, "title");
+            if (row.Title.Length == 0 && title.Length > 0)
+                row.Title = title;
+            row.Impressions += Long(view, "impressions");
+            row.Clicks += Long(view, "clicks");
+            var conversions = OptionalDecimal(view, "conversions");
             var price = ReadPrice(view, "conversionValue");
-            rows.Add(new MerchantProductRow(
-                date,
-                Method(view),
-                offer,
-                Text(view, "title"),
-                Long(view, "impressions"),
-                Long(view, "clicks"),
-                Ratio(view, "clickThroughRate"),
-                OptionalDecimal(view, "conversions"),
-                price.Amount,
-                price.Currency));
+            if (conversions is not null)
+                row.Conversions = (row.Conversions ?? 0) + conversions.Value;
+            if (price.Amount is not null)
+                row.ConversionValue = (row.ConversionValue ?? 0) + price.Amount.Value;
         }
 
-        return DedupeProducts(rows);
+        return grouped.Values
+            .Where(row => row.Impressions > 0 || row.Clicks > 0)
+            .Select(row => new MerchantTopProduct(
+                row.OfferId,
+                row.Title.Length == 0 ? row.OfferId : row.Title,
+                row.Impressions,
+                row.Clicks,
+                Percent(row.Clicks, row.Impressions),
+                row.Conversions ?? 0,
+                row.ConversionValue ?? 0,
+                Percent(row.Conversions ?? 0, row.Clicks)))
+            .OrderByDescending(row => sort switch
+            {
+                "impressions" => row.Impressions,
+                "ctr" => row.Ctr,
+                _ => row.Clicks,
+            })
+            .Take(TopLimit)
+            .ToArray();
     }
+
+    public static IReadOnlyList<MerchantPriceView> PriceViews(IReadOnlyList<MerchantPriceRow> rows)
+        => rows
+            .Select(row =>
+            {
+                var diff = row.BenchmarkPrice > 0
+                    ? (row.Price - row.BenchmarkPrice) / row.BenchmarkPrice * 100m
+                    : 0m;
+                var status = diff < -5m ? "competitive" : diff > 5m ? "above" : "average";
+                return new MerchantPriceView(
+                    row.OfferId,
+                    row.Title,
+                    row.Brand,
+                    row.CategoryL1,
+                    row.Price,
+                    row.CurrencyCode,
+                    row.BenchmarkPrice,
+                    row.BenchmarkCurrencyCode,
+                    diff,
+                    status);
+            })
+            .OrderByDescending(row => row.DiffPct)
+            .ToArray();
+
+    public static MerchantPriceSummary PriceSummary(IReadOnlyList<MerchantPriceView> rows)
+    {
+        var below = rows.Count(row => row.Status == "competitive");
+        var at = rows.Count(row => row.Status == "average");
+        var above = rows.Count(row => row.Status == "above");
+        var monitored = rows.Count;
+        decimal Share(int count) => monitored > 0 ? count * 100m / monitored : 0m;
+        return new MerchantPriceSummary(monitored, below, at, above, Share(below), Share(at), Share(above));
+    }
+
+    public static IReadOnlyList<MerchantIssueView> IssueViews(MerchantFeedHealth health)
+        => health.Issues
+            .Select(issue => new MerchantIssueView(
+                issue.Description,
+                issue.Severity is "DISAPPROVED" or "CRITICAL" or "ERROR" ? "critical" : "warning",
+                issue.AffectedCount,
+                health.Total > 0 ? issue.AffectedCount * 100d / health.Total : 0d,
+                issue.SampleProducts))
+            .OrderByDescending(issue => issue.AffectedCount)
+            .ToArray();
+
+    public static MerchantLiveReport Report(
+        string sortBy,
+        IReadOnlyList<MerchantMetricRow> totals,
+        JsonElement topProducts,
+        MerchantFeedHealth health,
+        IReadOnlyList<MerchantPriceRow> prices,
+        IReadOnlyList<MerchantBestSellerRow> bestSellers)
+    {
+        var sort = NormalizeSort(sortBy);
+        var daily = Daily(totals);
+        var priced = PriceViews(prices);
+        return new MerchantLiveReport(
+            Feed(health, "ok"),
+            IssueViews(health),
+            Sum(daily),
+            daily,
+            Top(topProducts, sort),
+            sort,
+            bestSellers.Select(row => new MerchantBestSellerView(
+                row.Title,
+                row.Brand,
+                row.CategoryL1,
+                row.CategoryL2,
+                row.Rank,
+                row.PreviousRank,
+                row.RelativeDemand,
+                row.PreviousRelativeDemand,
+                row.RelativeDemandChange,
+                row.InventoryStatus,
+                row.BrandInventoryStatus)).ToArray(),
+            priced,
+            PriceSummary(priced));
+    }
+
+    public static MerchantLiveReport Unregistered(string sortBy)
+    {
+        var sort = NormalizeSort(sortBy);
+        var emptyHealth = new MerchantFeedHealth(0, 0, 0, 0, 0, "", false, [], []);
+        return new MerchantLiveReport(
+            Feed(emptyHealth, "missing"),
+            [],
+            new MerchantPerformanceTotals(0, 0, 0, 0, 0),
+            [],
+            [],
+            sort,
+            [],
+            [],
+            new MerchantPriceSummary(0, 0, 0, 0, 0, 0, 0));
+    }
+
+    private static MerchantFeedHealthView Feed(MerchantFeedHealth health, string registrationStatus)
+        => new(
+            health.Total,
+            health.Approved,
+            health.Disapproved,
+            health.Pending,
+            health.WithWarnings,
+            health.ByDestination,
+            health.PrimaryReportingContext,
+            health.HasIssuesWithoutStats,
+            registrationStatus);
+
+    private static MerchantDailyPoint Point(string date, IEnumerable<MerchantMetricRow> rows)
+    {
+        long impressions = 0;
+        long clicks = 0;
+        decimal conversions = 0;
+        decimal value = 0;
+        foreach (var row in rows)
+        {
+            impressions += row.Impressions;
+            clicks += row.Clicks;
+            conversions += row.Conversions ?? 0;
+            value += row.ConversionValue ?? 0;
+        }
+
+        return new MerchantDailyPoint(date, impressions, clicks, Percent(clicks, impressions), conversions, value);
+    }
+
+    private static decimal Percent(long part, long whole)
+        => whole > 0 ? decimal.Round(part * 100m / whole, 4, MidpointRounding.AwayFromZero) : 0m;
+
+    private static decimal Percent(decimal part, long whole)
+        => whole > 0 ? decimal.Round(part * 100m / whole, 4, MidpointRounding.AwayFromZero) : 0m;
 
     public static IReadOnlyList<MerchantPriceRow> ParsePrices(JsonElement results)
     {
@@ -425,7 +543,7 @@ public static class MerchantRules
         }
     }
 
-    private static IReadOnlyList<MerchantMetricRow> ParsePerformance(JsonElement results, bool products)
+    private static IReadOnlyList<MerchantMetricRow> ParsePerformance(JsonElement results)
     {
         var rows = new List<MerchantMetricRow>();
         foreach (var element in Items(results))
@@ -435,8 +553,6 @@ public static class MerchantRules
                 continue;
             var date = ReadDate(view, "date");
             if (date.Length == 0)
-                continue;
-            if (products && Long(view, "impressions") <= 0)
                 continue;
             var price = ReadPrice(view, "conversionValue");
             rows.Add(new MerchantMetricRow(
@@ -452,12 +568,6 @@ public static class MerchantRules
 
         return rows;
     }
-
-    private static IReadOnlyList<MerchantMetricRow> DedupeTotals(IReadOnlyList<MerchantMetricRow> rows)
-        => rows
-            .GroupBy(row => row.MarketingMethod, StringComparer.Ordinal)
-            .Select(group => SumTotals(group))
-            .ToArray();
 
     private static MerchantMetricRow SumTotals(IEnumerable<MerchantMetricRow> rows)
     {
@@ -484,47 +594,6 @@ public static class MerchantRules
 
         return new MerchantMetricRow(date, method, impressions, clicks, Rate(clicks, impressions), conversions, value, currency);
     }
-
-    private static IReadOnlyList<MerchantProductRow> DedupeProducts(IReadOnlyList<MerchantProductRow> rows)
-        => rows
-            .GroupBy(row => row.Date + "\u001f" + row.MarketingMethod + "\u001f" + row.OfferId, StringComparer.Ordinal)
-            .Select(group =>
-            {
-                long impressions = 0;
-                long clicks = 0;
-                decimal? conversions = null;
-                decimal? value = null;
-                string? currency = null;
-                var title = "";
-                MerchantProductRow? first = null;
-                foreach (var row in group)
-                {
-                    first ??= row;
-                    if (title.Length == 0 && row.Title.Length > 0)
-                        title = row.Title;
-                    impressions += row.Impressions;
-                    clicks += row.Clicks;
-                    if (row.Conversions is not null)
-                        conversions = (conversions ?? 0m) + row.Conversions.Value;
-                    if (row.ConversionValue is not null)
-                        value = (value ?? 0m) + row.ConversionValue.Value;
-                    if (currency is null && row.Currency is not null)
-                        currency = row.Currency;
-                }
-
-                return new MerchantProductRow(
-                    first!.Date,
-                    first.MarketingMethod,
-                    first.OfferId,
-                    title,
-                    impressions,
-                    clicks,
-                    Rate(clicks, impressions),
-                    conversions,
-                    value,
-                    currency);
-            })
-            .ToArray();
 
     private static decimal? Rate(long clicks, long impressions)
         => impressions > 0 ? decimal.Round((decimal)clicks / impressions, 6, MidpointRounding.AwayFromZero) : null;
@@ -666,6 +735,18 @@ public static class MerchantRules
         if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
             return "";
         return (value.GetString() ?? "").Trim();
+    }
+
+    private sealed class MutableOffer
+    {
+        public MutableOffer(string offerId) => OfferId = offerId;
+
+        public string OfferId { get; }
+        public string Title { get; set; } = "";
+        public long Impressions { get; set; }
+        public long Clicks { get; set; }
+        public decimal? Conversions { get; set; }
+        public decimal? ConversionValue { get; set; }
     }
 
     private sealed class MutableIssue

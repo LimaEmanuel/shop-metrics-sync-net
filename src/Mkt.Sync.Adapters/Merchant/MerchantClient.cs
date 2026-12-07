@@ -28,7 +28,7 @@ public sealed class MerchantClient : IDisposable
     {
         var results = await SearchAsync(
             "performance",
-            MerchantRules.PerformanceQuery(from, to, products: false),
+            MerchantRules.PerformanceQuery(from, to),
             MerchantRules.PageSize,
             MerchantRules.MaxPages,
             failIfMore: true,
@@ -36,26 +36,23 @@ public sealed class MerchantClient : IDisposable
         return MerchantRules.ParseTotals(results);
     }
 
-    public async Task<IReadOnlyList<MerchantProductRow>> ProductsAsync(string from, string to, CancellationToken cancellationToken)
-    {
-        var results = await SearchAsync(
+    public async Task<JsonElement> TopProductsAsync(string from, string to, string sortBy, CancellationToken cancellationToken)
+        => await SearchAsync(
             "produtos",
-            MerchantRules.PerformanceQuery(from, to, products: true),
-            MerchantRules.PageSize,
-            MerchantRules.MaxPages,
-            failIfMore: true,
+            MerchantRules.TopProductsQuery(from, to, sortBy),
+            MerchantRules.TopLimit,
+            maxPages: 1,
+            failIfMore: false,
             cancellationToken);
-        return MerchantRules.ParseProducts(results);
-    }
 
     public async Task<IReadOnlyList<MerchantPriceRow>> PricesAsync(CancellationToken cancellationToken)
     {
         var results = await SearchAsync(
             "preço",
             MerchantRules.PriceQuery(),
-            MerchantRules.PageSize,
-            MerchantRules.MaxPages,
-            failIfMore: true,
+            MerchantRules.PricePageSize,
+            maxPages: 1,
+            failIfMore: false,
             cancellationToken);
         return MerchantRules.ParsePrices(results);
     }

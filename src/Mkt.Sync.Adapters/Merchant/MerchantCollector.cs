@@ -3,7 +3,7 @@ using Mkt.Sync.Core.Merchant;
 namespace Mkt.Sync.Adapters.Merchant;
 
 /// <summary>
-/// Um bloco pede totais e produtos. O snapshot (feed, preço, best sellers) roda uma vez por execução.
+/// Busca o recorte da tela direto na Merchant API. Nada disso é gravado.
 /// </summary>
 public sealed class MerchantCollector
 {
@@ -14,55 +14,39 @@ public sealed class MerchantCollector
         _client = client;
     }
 
-    public async Task<IReadOnlyList<MerchantDayData>> CollectAsync(
-        IReadOnlyList<string> days,
+    public async Task<MerchantLiveReport> CollectAsync(
+        string from,
+        string to,
+        string sortBy,
         CancellationToken cancellationToken)
     {
-        if (days.Count == 0)
-            return [];
-
-        var from = days[0];
-        var to = days[^1];
         var totalsTask = _client.TotalsAsync(from, to, cancellationToken);
-        var productsTask = _client.ProductsAsync(from, to, cancellationToken);
-        try
-        {
-            await Task.WhenAll(totalsTask, productsTask);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            var gcp = Gcp(totalsTask) ?? Gcp(productsTask);
-            _ = totalsTask.Exception;
-            _ = productsTask.Exception;
-            if (gcp is not null)
-                throw gcp;
-            throw;
-        }
-
-        return MerchantRules.Partition(days, totalsTask.Result, productsTask.Result);
-    }
-
-    public async Task<MerchantSnapshot> CollectSnapshotAsync(string capturedDate, CancellationToken cancellationToken)
-    {
+        var productsTask = _client.TopProductsAsync(from, to, sortBy, cancellationToken);
         var healthTask = _client.FeedHealthAsync(cancellationToken);
         var pricesTask = _client.PricesAsync(cancellationToken);
         var sellersTask = _client.BestSellersAsync(cancellationToken);
+        var tasks = new Task[] { totalsTask, productsTask, healthTask, pricesTask, sellersTask };
         try
         {
-            await Task.WhenAll(healthTask, pricesTask, sellersTask);
+            await Task.WhenAll(tasks);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var gcp = Gcp(healthTask) ?? Gcp(pricesTask) ?? Gcp(sellersTask);
-            _ = healthTask.Exception;
-            _ = pricesTask.Exception;
-            _ = sellersTask.Exception;
+            var gcp = tasks.Select(Gcp).FirstOrDefault(error => error is not null);
+            foreach (var task in tasks)
+                _ = task.Exception;
             if (gcp is not null)
                 throw gcp;
             throw;
         }
 
-        return new MerchantSnapshot(capturedDate, healthTask.Result, pricesTask.Result, sellersTask.Result);
+        return MerchantRules.Report(
+            sortBy,
+            totalsTask.Result,
+            productsTask.Result,
+            healthTask.Result,
+            pricesTask.Result,
+            sellersTask.Result);
     }
 
     private static MerchantGcpNotRegisteredException? Gcp(Task task)
