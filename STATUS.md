@@ -1,6 +1,8 @@
-# Mkt.Sync — status em 6 dez 2026
+# Mkt.Sync — status em 7 dez 2026
 
 Handoff para continuar o motor de sync em .NET. O plano de fundo continua em `~/.cursor/plans/sync_engine_em_.net_1f8375ac.plan.md`.
+
+Parada neste dia: as lojas já foram conferidas num dia real. GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest e AppsFlyer estão escritos e cobertos por teste. `dotnet test` passou com 234 testes e não chamou essas APIs. Nenhum desses dias reais foi conferido. A próxima coleta não começa antes disso. A primeira passagem de cada anúncio é um dia fechado, só diário. A da AppsFlyer usa `--metrics-only`. Microsoft continua de fora. Sem fila e sem mudança no Next.
 
 ## Decisão
 
@@ -22,7 +24,7 @@ Não criar repositório git próprio ainda. Não alterar rotas, crons ou `src/li
 
 ## Onde está
 
-Pasta `mkt-sync/` na raiz de `mkt-dashboard`. A linha `/mkt-sync/` no `.gitignore` do dashboard já está commitada e deixa a pasta invisível ao git daqui. O working tree do dashboard está limpo. O motor .NET não tem repositório próprio.
+Pasta `mkt-sync/` na raiz de `mkt-dashboard`. A linha `/mkt-sync/` no `.gitignore` do dashboard já está commitada e deixa a pasta invisível ao git daqui. Fora isso, o working tree tem `lojas-torra-perda-utm-ga4-por-dia.xlsx` sem rastrear. O motor .NET não tem repositório próprio.
 
 - Solução: `mkt-sync/Mkt.Sync.sln`
 - SDK: .NET 10 (`global.json` pede `10.0.101`, roll-forward na mesma feature). Não há SDK 8 na máquina.
