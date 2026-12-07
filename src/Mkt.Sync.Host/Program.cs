@@ -8,6 +8,7 @@ using Mkt.Sync.Host.GoogleAds;
 using Mkt.Sync.Host.Meta;
 using Mkt.Sync.Host.Nuvemshop;
 using Mkt.Sync.Host.Shopify;
+using Mkt.Sync.Host.AppleAds;
 using Mkt.Sync.Host.RtbHouse;
 using Mkt.Sync.Host.TikTok;
 using Mkt.Sync.Host.Tray;
@@ -79,6 +80,12 @@ if (args.Length > 0 && args[0].Equals("tiktok", StringComparison.OrdinalIgnoreCa
 if (args.Length > 0 && args[0].Equals("rtb-house", StringComparison.OrdinalIgnoreCase))
 {
     Environment.ExitCode = await RtbHouseSyncCli.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0].Equals("apple-ads", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await AppleAdsSyncCli.RunAsync(args);
     return;
 }
 
