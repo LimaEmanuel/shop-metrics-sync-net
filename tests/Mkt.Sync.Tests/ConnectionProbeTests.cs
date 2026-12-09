@@ -1,6 +1,8 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Mkt.Sync.Adapters.Probes;
+using Mkt.Sync.Core.AppsFlyer;
 using Mkt.Sync.Core.Connections;
 
 namespace Mkt.Sync.Tests;
@@ -61,6 +63,119 @@ public class ConnectionProbeTests
         Assert.Contains("dev&amp;token", xml);
         Assert.Contains("<AccountId>55</AccountId>", xml);
         Assert.DoesNotContain("dev&token", xml.Replace("dev&amp;token", "", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AppsFlyer_lists_apps_once_and_marks_each_linked_app()
+    {
+        var calls = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref calls);
+            return Json("""{"data":[{"id":"app.one","attributes":{"name":"Um"}},{"attributes":{"app_id":"app.two"}}]}""");
+        });
+        using var http = new HttpClient(handler);
+        var probe = new AccountConnectionProbe(http);
+        var checks = await probe.ProbeAllAsync(
+            [
+                Target("app.one", "conn-1"),
+                Target("app.two", "conn-1"),
+                Target("app.missing", "conn-1"),
+            ],
+            CancellationToken.None);
+
+        Assert.Equal(1, calls);
+        Assert.Equal("https://hq1.appsflyer.com/api/mng/apps", handler.Urls.Single());
+        Assert.Equal("Bearer token-v2", handler.Authorizations.Single());
+        Assert.Equal(ConnectionStates.Up, checks.Single(check => check.Target == "app.one").State);
+        Assert.Equal(ConnectionStates.Up, checks.Single(check => check.Target == "app.two").State);
+        var missing = checks.Single(check => check.Target == "app.missing");
+        Assert.Equal(ConnectionStates.Down, missing.State);
+        Assert.Contains("app.missing", missing.Message);
+        Assert.DoesNotContain("token-v2", missing.Message);
+    }
+
+    [Fact]
+    public async Task AppsFlyer_refuses_a_rejected_token_without_a_second_call()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("""{"message":"unauthorized"}""", Encoding.UTF8, "application/json"),
+        });
+        using var http = new HttpClient(handler);
+        var probe = new AccountConnectionProbe(http);
+        var checks = await probe.ProbeAllAsync([Target("app.one", "conn-1"), Target("app.two", "conn-1")], CancellationToken.None);
+
+        Assert.Equal(2, checks.Count);
+        Assert.All(checks, check => Assert.Equal(ConnectionStates.Down, check.State));
+        Assert.All(checks, check => Assert.Equal(401, check.StatusCode));
+        Assert.All(checks, check => Assert.Contains("API token V2", check.Message));
+        Assert.Single(handler.Urls);
+    }
+
+    [Fact]
+    public async Task AppsFlyer_rejects_a_token_that_lists_no_apps()
+    {
+        var handler = new StubHandler(_ => Json("[]"));
+        using var http = new HttpClient(handler);
+        var probe = new AccountConnectionProbe(http);
+        var check = Assert.Single(await probe.ProbeAllAsync([Target("app.one", "conn-1")], CancellationToken.None));
+
+        Assert.Equal(ConnectionStates.Down, check.State);
+        Assert.Contains("não listou apps", check.Message);
+    }
+
+    [Fact]
+    public async Task AppsFlyer_does_not_call_when_the_token_or_the_app_is_missing()
+    {
+        var handler = new StubHandler(_ => Json("[]"));
+        using var http = new HttpClient(handler);
+        var probe = new AccountConnectionProbe(http);
+        var checks = await probe.ProbeAllAsync(
+            [Target("app.one", "conn-1", token: null), Target("", "conn-2")],
+            CancellationToken.None);
+
+        Assert.Empty(handler.Urls);
+        Assert.Contains("API token", checks.Single(check => check.Target == "app.one").Message);
+        Assert.Contains("sem app", checks.Single(check => check.Target == "").Message);
+    }
+
+    [Fact]
+    public void AppsFlyer_is_a_known_connection_platform()
+    {
+        Assert.Equal(AppsFlyerRules.Platform, ConnectionPlatforms.AppsFlyer);
+        Assert.Contains(ConnectionPlatforms.AppsFlyer, ConnectionPlatforms.All);
+    }
+
+    private static ConnectionTarget Target(string appId, string connectionId, string? token = "token-v2") => new()
+    {
+        AccountId = "conta",
+        AccountName = "Conta",
+        AccountStatus = "active",
+        Platform = ConnectionPlatforms.AppsFlyer,
+        Target = appId,
+        ConnectionId = connectionId,
+        Fields = token is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string> { ["apiToken"] = token },
+    };
+
+    private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "application/json"),
+    };
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<string> Urls { get; } = [];
+        public List<string> Authorizations { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Urls.Add(request.RequestUri!.ToString());
+            Authorizations.Add(request.Headers.Authorization?.ToString() ?? "");
+            return Task.FromResult(respond(request));
+        }
     }
 
     private static byte[] Base64UrlDecode(string value)

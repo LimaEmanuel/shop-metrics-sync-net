@@ -1,3 +1,5 @@
+using Mkt.Sync.Core.OpenAiAds;
+
 namespace Mkt.Sync.Adapters.Probes;
 
 internal static class OpenAiProbe
@@ -8,7 +10,7 @@ internal static class OpenAiProbe
         if (string.IsNullOrWhiteSpace(apiKey))
             return ProbeResults.Down(target, null, "API key do OpenAI Ads ausente.");
 
-        using var request = ProbeHeaders.Json(HttpMethod.Get, "https://api.ads.openai.com/v1/ad_account", apiKey);
+        using var request = ProbeHeaders.Json(HttpMethod.Get, OpenAiAdsRules.AccountUrl(), apiKey);
         var result = await ProbeHttp.SendAsync(http, request, cancellationToken);
         if (result.Status is < 200 or >= 300)
             return ProbeResults.FromHttp(target, result);

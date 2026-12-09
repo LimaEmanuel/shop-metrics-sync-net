@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.Pinterest;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -10,6 +11,7 @@ namespace Mkt.Sync.Tests;
 /// Grava o mesmo dia duas vezes no MySQL local. A conta de teste é removida no fim.
 /// Nenhuma API é chamada e as contas reais não entram.
 /// </summary>
+[Collection("persist-local")]
 public class PinterestPersistLocalTests
 {
     private const string AccountId = "mkt-sync-test-pinterest";
@@ -29,23 +31,41 @@ public class PinterestPersistLocalTests
             var store = new PinterestDayStore(new SyncDatabase(databaseUrl));
             var ledger = new SyncLedgerStore(new SyncDatabase(databaseUrl));
             await store.UpsertEntitiesAsync(AccountId, [Campaign("Nova")], CancellationToken.None);
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "8")], [Conversion()], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "8")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((2L, 1L, 0L), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "8")], [Conversion()], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "8")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((2L, 1L, 0L), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], [Conversion()], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((1L, 1L, 0L), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [], [], false, CancellationToken.None);
+            // O dia é antigo, fecha e a evidência diz isso.
+            Assert.Equal("closed", await TextAsync(connectionString, "SELECT state FROM sync_day_evidence WHERE account_id = @a AND date = @d AND granularity = 'daily'"));
+            Assert.Equal("complete", await TextAsync(connectionString, "SELECT status FROM sync_ledger WHERE account_id = @a AND platform = 'pinterest' AND date = @d"));
+            // Toda linha gravada carrega o carimbo da coleta.
+            Assert.Equal(0, await ScalarAsync(connectionString, "SELECT COUNT(*) FROM ad_metrics WHERE account_id = @a AND date = @d AND created_at IS NULL"));
+            Assert.Equal(0, await ScalarAsync(connectionString, "SELECT COUNT(*) FROM ad_conversion_metrics WHERE account_id = @a AND date = @d AND created_at IS NULL"));
+            // E nenhuma fatia de métrica existe sem evidência.
+            Assert.Equal(0, await ScalarAsync(
+                connectionString,
+                """
+                SELECT COUNT(*) FROM (SELECT DISTINCT account_id, platform, date, granularity FROM ad_metrics WHERE account_id = @a) m
+                LEFT JOIN sync_day_evidence e USING (account_id, platform, date, granularity)
+                WHERE e.id IS NULL
+                """));
+            // A evidência de outro recorte não passa pelo caminho de escrita.
+            await Assert.ThrowsAsync<ArgumentException>(() => store.ReplaceAsync(
+                AccountId, Day, "daily", [Metric("Antiga")], [Conversion()], true, Evidence("hourly"), CancellationToken.None));
+
+            await store.ReplaceAsync(AccountId, Day, "daily", [], [], false, Evidence("daily"), CancellationToken.None);
             Assert.Equal((1L, 1L, 0L), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, "daily", [], [], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [], [], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((0L, 0L, 0L), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], [Conversion()], true, CancellationToken.None);
-            await store.ReplaceAsync(AccountId, Day, "hourly", [Hourly(3), Hourly(4)], [], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "hourly", [Hourly(3), Hourly(4)], [], true, Evidence("hourly"), CancellationToken.None);
             Assert.Equal((1L, 1L, 2L), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, "hourly", [], [], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "hourly", [], [], true, Evidence("hourly"), CancellationToken.None);
             Assert.Equal((1L, 1L, 0L), await CountsAsync(connectionString));
 
             await ledger.MarkStatusAsync(AccountId, PinterestRules.Platform, Day, "complete", CancellationToken.None);
@@ -64,6 +84,19 @@ public class PinterestPersistLocalTests
             await CleanAsync(connectionString);
         }
     }
+
+    private static DayEvidence Evidence(string granularity)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = AccountId,
+                Platform = PinterestRules.Platform,
+                Ymd = Day,
+                Granularity = granularity,
+                SettlesAt = DaySettle.SettleAt(PinterestRules.Platform, Day, "America/Sao_Paulo"),
+                RunId = DayEvidence.NewRunId(),
+            },
+            DateTime.UtcNow);
 
     private static PinterestEntity Campaign(string name)
         => new("campaign", "9", name, "active", "CONSIDERATION", """{"adAccountId":"1"}""");
@@ -140,6 +173,7 @@ public class PinterestPersistLocalTests
             "DELETE FROM ad_conversion_metrics WHERE account_id = @a",
             "DELETE FROM ad_entities WHERE account_id = @a",
             "DELETE FROM sync_ledger WHERE account_id = @a",
+            "DELETE FROM sync_day_evidence WHERE account_id = @a",
             "DELETE FROM accounts WHERE id = @a",
         })
         {

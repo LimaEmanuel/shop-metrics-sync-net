@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.Pinterest;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.Pinterest;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -54,6 +55,7 @@ public static class PinterestSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new PinterestDayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 8);
         using var client = new PinterestClient(http, account.AccessToken);
         var collector = new PinterestCollector(client, account.AdAccountId);
@@ -90,17 +92,8 @@ public static class PinterestSyncCli
                                 metrics,
                                 conversions,
                                 replaceWhenEmpty: true,
+                                Evidence(account, mode, day, metrics.Count, conversions.Count, slice.ControlFor(day), collector.AdAccountTimeZone, runId),
                                 CancellationToken.None);
-                            if (mode == PinterestGranularity.Daily)
-                            {
-                                await ledger.MarkStatusAsync(
-                                    account.Id,
-                                    PinterestRules.Platform,
-                                    day,
-                                    PinterestRules.CompletionStatus(day, DateTime.UtcNow, collector.AdAccountTimeZone),
-                                    CancellationToken.None);
-                            }
-
                             Console.WriteLine($"[Pinterest] ✓ {day} {Label(mode)}: {metrics.Count} métricas, {conversions.Count} conversões");
                         }
                     }
@@ -139,6 +132,30 @@ public static class PinterestSyncCli
             : $"[Pinterest] Concluído com {failed} dia(s) em falha.");
         return 1;
     }
+
+    private static DayEvidence Evidence(
+        PinterestAccount account,
+        PinterestGranularity mode,
+        string day,
+        int metrics,
+        int conversions,
+        DayControl? control,
+        string? adAccountZone,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = PinterestRules.Platform,
+                Ymd = day,
+                Granularity = Label(mode),
+                SettlesAt = DaySettle.SettleAt(PinterestRules.Platform, day, adAccountZone ?? account.TimeZone),
+                RunId = runId,
+                RowsWritten = metrics,
+                ConversionRowsWritten = conversions,
+                Control = control,
+            },
+            DateTime.UtcNow);
 
     private static bool Modes(string value, out IReadOnlyList<PinterestGranularity> modes)
     {

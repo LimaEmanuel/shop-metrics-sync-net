@@ -16,6 +16,7 @@ public static partial class AppsFlyerRules
 {
     public const string Platform = "appsflyer";
     public const string ApiHost = "https://hq1.appsflyer.com";
+    public const string AppsUrl = ApiHost + "/api/mng/apps";
     public const string DefaultPurchaseEvent = "af_purchase";
     public const string DefaultCurrency = "BRL";
     public const string Organic = "organic";
@@ -56,6 +57,64 @@ public static partial class AppsFlyerRules
     {
         var trimmed = value?.Trim();
         return string.IsNullOrEmpty(trimmed) ? DefaultPurchaseEvent : trimmed;
+    }
+
+    public static IReadOnlyList<string> ListedAppIds(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            return [];
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            var root = json.RootElement;
+            if (root.ValueKind == JsonValueKind.Array)
+                return IdsFrom(root);
+            if (root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("data", out var data)
+                && data.ValueKind == JsonValueKind.Array)
+                return IdsFrom(data);
+            return [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<string> IdsFrom(JsonElement rows)
+    {
+        var ids = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows.EnumerateArray())
+        {
+            var id = AppIdOf(row);
+            if (id is null || !seen.Add(id))
+                continue;
+            ids.Add(id);
+        }
+
+        return ids;
+    }
+
+    private static string? AppIdOf(JsonElement row)
+    {
+        if (row.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var direct = Text(row, "id") ?? Text(row, "app_id");
+        if (direct is not null)
+            return direct;
+        if (!row.TryGetProperty("attributes", out var attributes) || attributes.ValueKind != JsonValueKind.Object)
+            return null;
+        return Text(attributes, "app_id") ?? Text(attributes, "id");
+    }
+
+    private static string? Text(JsonElement row, string name)
+    {
+        if (!row.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
+            return null;
+        var text = value.GetString()?.Trim();
+        return string.IsNullOrEmpty(text) ? null : text;
     }
 
     public static string CurrencyOrDefault(string? value)

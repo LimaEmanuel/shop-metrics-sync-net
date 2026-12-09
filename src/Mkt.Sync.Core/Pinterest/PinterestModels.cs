@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 namespace Mkt.Sync.Core.Pinterest;
 
 public enum PinterestGranularity
@@ -136,9 +137,16 @@ public sealed record PinterestSlice(
     IReadOnlyList<PinterestEntity> Entities,
     IReadOnlyList<PinterestMetric> Metrics,
     IReadOnlyList<PinterestConversion> Conversions,
-    IReadOnlySet<string> ValidatedDays)
+    IReadOnlySet<string> ValidatedDays,
+    IReadOnlyDictionary<string, DayControl> Control)
 {
-    public static PinterestSlice Empty { get; } = new([], [], [], new HashSet<string>(StringComparer.Ordinal));
+    public static PinterestSlice Empty { get; } = new(
+        [], [], [],
+        new HashSet<string>(StringComparer.Ordinal),
+        new Dictionary<string, DayControl>(StringComparer.Ordinal));
+
+    /// <summary>O controle do dia: o total da conta contra a soma das campanhas.</summary>
+    public DayControl? ControlFor(string day) => Control.GetValueOrDefault(day);
 
     public (IReadOnlyList<PinterestMetric> Metrics, IReadOnlyList<PinterestConversion> Conversions) ForDay(string day)
         => (

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mkt.Sync.Core.Integrity;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -115,10 +116,16 @@ public static class GoogleAdsRules
             """ + string.Join(", ", adIds) + ")";
     }
 
+    /// <summary>Tolerância do fechamento do gasto, em pontos percentuais.</summary>
+    public const decimal SpendTolerancePct = 1m;
+
+    /// <summary>Piso absoluto da tolerância, para o dia de gasto quase zero.</summary>
+    public const decimal SpendToleranceAbs = 0.01m;
+
     public static bool HasSpendGap(decimal accountSpend, decimal metricSpend)
     {
         var diff = Math.Abs(accountSpend - metricSpend);
-        var limit = Math.Max(accountSpend * 0.01m, 0.01m);
+        var limit = Math.Max(Math.Abs(accountSpend) * (SpendTolerancePct / 100m), SpendToleranceAbs);
         return diff > limit;
     }
 
@@ -198,9 +205,40 @@ public static class GoogleAdsRules
             return conversion with { CostPerConversion = Divide(spent, conversion.Conversions) };
         }).ToArray();
 
-        var accountSpend = spendRows.Sum(row => Num(Child(row, "metrics"), "costMicros", "cost_micros") / 1_000_000m);
-        var metricSpend = metrics.Sum(metric => metric.Spend);
-        return new GoogleAdsSlice(entities.Values.ToArray(), metrics, priced, accountSpend, HasSpendGap(accountSpend, metricSpend));
+        // O controle da conta, por dia. Um dia pedido sem linha de gasto é zero:
+        // a conta não gastou nele, e a soma das campanhas tem de dar zero também.
+        var accountSpend = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var day in allowed)
+            accountSpend[day] = 0m;
+        foreach (var row in spendRows)
+        {
+            var date = Text(Child(row, "segments"), "date");
+            if (date.Length == 0 || !allowed.Contains(date))
+                continue;
+            accountSpend[date] = accountSpend.GetValueOrDefault(date)
+                + Num(Child(row, "metrics"), "costMicros", "cost_micros") / 1_000_000m;
+        }
+
+        var control = new Dictionary<string, DayControl>(StringComparer.Ordinal);
+        var validated = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var day in allowed)
+        {
+            var stored = metrics.Where(metric => metric.Date == day).Sum(metric => metric.Spend);
+            var account = accountSpend.GetValueOrDefault(day);
+            control[day] = new DayControl
+            {
+                Source = "gaql:customer.cost_micros",
+                Currency = Currency,
+                StoredSpend = stored,
+                ControlSpend = account,
+                TolerancePct = SpendTolerancePct,
+                ToleranceAbs = SpendToleranceAbs,
+            };
+            if (!HasSpendGap(account, stored))
+                validated.Add(day);
+        }
+
+        return new GoogleAdsSlice(entities.Values.ToArray(), metrics, priced, validated, control);
     }
 
     public static IReadOnlyList<GoogleAdsCreative> ReadCreatives(IReadOnlyList<JsonElement> rows)
@@ -369,12 +407,16 @@ public static class GoogleAdsRules
             ORDER BY segments.date
             """;
 
+    // Sem segments.date o controle vem somado pelo bloco inteiro, e um dia podia
+    // compensar o outro: o bloco fechava com um dia a mais e outro a menos.
     private static string SpendQuery(string dateBetween)
         => $"""
             SELECT
+              segments.date,
               metrics.cost_micros
             FROM customer
             WHERE {dateBetween}
+            ORDER BY segments.date
             """;
 
     private static List<GoogleAdsMetric> RollupHourly(IReadOnlyList<JsonElement> rows, Dictionary<string, GoogleAdsEntity> entities)

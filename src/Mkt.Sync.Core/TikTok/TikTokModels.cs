@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 namespace Mkt.Sync.Core.TikTok;
 
 public enum TikTokGranularity
@@ -131,9 +132,16 @@ public sealed record TikTokSlice(
     IReadOnlyList<TikTokEntity> Entities,
     IReadOnlyList<TikTokMetric> Metrics,
     IReadOnlyList<TikTokConversion> Conversions,
-    IReadOnlySet<string> ValidatedDays)
+    IReadOnlySet<string> ValidatedDays,
+    IReadOnlyDictionary<string, DayControl> Control)
 {
-    public static TikTokSlice Empty { get; } = new([], [], [], new HashSet<string>(StringComparer.Ordinal));
+    public static TikTokSlice Empty { get; } = new(
+        [], [], [],
+        new HashSet<string>(StringComparer.Ordinal),
+        new Dictionary<string, DayControl>(StringComparer.Ordinal));
+
+    /// <summary>O controle do dia: gasto da conta contra a soma das campanhas.</summary>
+    public DayControl? ControlFor(string day) => Control.GetValueOrDefault(day);
 
     public (IReadOnlyList<TikTokMetric> Metrics, IReadOnlyList<TikTokConversion> Conversions) ForDay(string day)
         => (

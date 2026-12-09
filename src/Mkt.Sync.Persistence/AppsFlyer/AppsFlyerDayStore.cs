@@ -1,5 +1,7 @@
 using Mkt.Sync.Core.AppsFlyer;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.AppsFlyer;
@@ -7,10 +9,14 @@ namespace Mkt.Sync.Persistence.AppsFlyer;
 public sealed class AppsFlyerDayStore
 {
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public AppsFlyerDayStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
     }
 
     /// <summary>
@@ -22,8 +28,10 @@ public sealed class AppsFlyerDayStore
         string day,
         IReadOnlyList<string> appIds,
         IReadOnlyList<AppsFlyerDailyMetric> metrics,
+        DayEvidence evidence,
         CancellationToken cancellationToken)
     {
+        RequireMatch(evidence, accountId, day);
         if (appIds.Count == 0)
             return;
 
@@ -41,8 +49,22 @@ public sealed class AppsFlyerDayStore
                 cancellationToken);
             if (metrics.Count > 0)
                 await InsertMetricsAsync(connection, transaction, accountId, metrics, cancellationToken);
+            await _evidence.UpsertInTransactionAsync(connection, transaction, evidence, cancellationToken);
+            await _ledger.ProjectInTransactionAsync(connection, transaction, evidence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }, cancellationToken);
+    }
+
+    /// <summary>A evidência tem de ser a deste dia; trocá-la gravaria um dia sob o estado de outro.</summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string day)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != AppsFlyerRules.Platform
+            || evidence.Ymd != day
+            || evidence.Granularity != DayStates.Daily)
+        {
+            throw new ArgumentException("A evidência não é deste dia.", nameof(evidence));
+        }
     }
 
     public async Task<IReadOnlyDictionary<string, DateTime>> ReadPullsAsync(

@@ -149,4 +149,15 @@ public class AppsFlyerRulesTests
 
     private static string RawLine(string media, string touch, string touchTime, string install)
         => install + ",\"{\"\"af_order_id\"\":\"\"PED-1\"\"}\",10.5," + media + ",af-1," + touch + "," + touchTime + "," + install;
+
+    [Fact]
+    public void Listed_apps_come_from_the_array_or_the_data_envelope()
+    {
+        Assert.Equal(["id.one", "id.two"], AppsFlyerRules.ListedAppIds("""[{"id":"id.one"},{"app_id":"id.two"}]"""));
+        Assert.Equal(
+            ["id.attr"],
+            AppsFlyerRules.ListedAppIds("""{"data":[{"attributes":{"app_id":" id.attr "}}]}"""));
+        Assert.Empty(AppsFlyerRules.ListedAppIds("""{"data":[]}"""));
+        Assert.Empty(AppsFlyerRules.ListedAppIds("não é json"));
+    }
 }

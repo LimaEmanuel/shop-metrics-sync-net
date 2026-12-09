@@ -5,6 +5,7 @@ using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Ga4;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 using Mkt.Sync.Persistence.Ga4;
@@ -60,6 +61,7 @@ public static class Ga4SyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new Ga4DayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         using var client = new Ga4DataClient(http, Token(http, account), account.PropertyId);
         var collector = new Ga4Collector(client);
@@ -101,8 +103,11 @@ public static class Ga4SyncCli
                 await persistGate.WaitAsync(CancellationToken.None);
                 try
                 {
-                    var saved = await store.ReplaceAsync(account.Id, day, CancellationToken.None);
-                    await ledger.MarkSucceededAsync(account.Id, "ga4", day.Date, DateTime.UtcNow, CancellationToken.None);
+                    var saved = await store.ReplaceAsync(
+                        account.Id,
+                        day,
+                        Evidence(account, day, runId),
+                        CancellationToken.None);
                     Console.WriteLine($"[GA4] ✓ {day.Date}: {saved.Sources} origem, {saved.Events} eventos, {saved.Transactions} transações, {saved.Items} itens");
                 }
                 catch (Exception ex)
@@ -163,6 +168,21 @@ public static class Ga4SyncCli
             return access;
         };
     }
+
+    private static DayEvidence Evidence(Ga4Account account, Ga4DayData day, string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = Ga4Rules.Platform,
+                Ymd = day.Date,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt(Ga4Rules.Platform, day.Date, account.TimeZone),
+                RunId = runId,
+                RowsWritten = day.Sources.Count + day.Events.Count,
+                ConversionRowsWritten = day.Transactions.Count,
+            },
+            DateTime.UtcNow);
 
     private static async Task FailAsync(SyncLedgerStore ledger, string accountId, string day, string message, Action count)
     {

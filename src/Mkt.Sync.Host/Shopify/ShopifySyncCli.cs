@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.Ecommerce.Shopify;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 
@@ -50,6 +51,7 @@ public static class ShopifySyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new EcommerceOrderStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         var client = new ShopifyAdminClient(http, account.Domain, account.AccessToken);
         using var fetchGate = new SemaphoreSlim(4);
@@ -71,20 +73,7 @@ public static class ShopifySyncCli
                     try
                     {
                         var saved = await store.PersistAsync(
-                            account.Id, "shopify", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, syncCustomerHistory: false);
-                        if (fetched.Truncated)
-                        {
-                            await ledger.MarkPartialAsync(
-                                account.Id,
-                                "shopify",
-                                ymd,
-                                "Listagem interrompida no teto de páginas",
-                                CancellationToken.None);
-                        }
-                        else
-                        {
-                            await ledger.MarkSucceededAsync(account.Id, "shopify", ymd, DateTime.UtcNow, CancellationToken.None);
-                        }
+                            account.Id, "shopify", account.TimeZone, account.LookbackMonths, fetched.Orders, Evidence(account, ymd, fetched.Orders.Count, fetched.Truncated ? "Listagem interrompida no teto de páginas" : null, runId), CancellationToken.None, syncCustomerHistory: false);
 
                         Console.WriteLine($"[Shopify] ✓ {ymd}: {saved.Orders}/{fetched.ListedOrders} pedido(s), {saved.Items} item(ns), {fetched.SoldSkus} SKU(s)");
                     }
@@ -142,4 +131,25 @@ public static class ShopifySyncCli
             : $"[Shopify] Concluído com {failedDays} dia(s) em falha.");
         return failedDays == 0 ? 0 : 1;
     }
+
+    private static DayEvidence Evidence(
+        ShopifyAccount account,
+        string ymd,
+        int orders,
+        string? partial,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = "shopify",
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt("shopify", ymd, account.TimeZone),
+                RunId = runId,
+                RowsWritten = orders,
+                DivergenceCode = partial is null ? null : "incomplete_listing",
+                DivergenceReason = partial,
+            },
+            DateTime.UtcNow);
 }

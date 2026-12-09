@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.TikTok;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.TikTok;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -54,6 +55,7 @@ public static class TikTokSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new TikTokDayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 8);
         using var client = new TikTokClient(http, account.AccessToken);
         var collector = new TikTokCollector(client, account.AdvertiserId);
@@ -89,17 +91,8 @@ public static class TikTokSyncCli
                                 metrics,
                                 conversions,
                                 replaceWhenEmpty: true,
+                                Evidence(account, mode, day, metrics.Count, conversions.Count, slice.ControlFor(day), runId),
                                 CancellationToken.None);
-                            if (mode == TikTokGranularity.Daily)
-                            {
-                                await ledger.MarkStatusAsync(
-                                    account.Id,
-                                    TikTokRules.Platform,
-                                    day,
-                                    TikTokRules.CompletionStatus(day, DateTime.UtcNow),
-                                    CancellationToken.None);
-                            }
-
                             Console.WriteLine($"[TikTok] ✓ {day} {Label(mode)}: {metrics.Count} métricas, {conversions.Count} conversões");
                         }
                     }
@@ -138,6 +131,29 @@ public static class TikTokSyncCli
             : $"[TikTok] Concluído com {failed} dia(s) em falha.");
         return 1;
     }
+
+    private static DayEvidence Evidence(
+        TikTokAccount account,
+        TikTokGranularity mode,
+        string day,
+        int metrics,
+        int conversions,
+        DayControl? control,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = TikTokRules.Platform,
+                Ymd = day,
+                Granularity = Label(mode),
+                SettlesAt = DaySettle.SettleAt(TikTokRules.Platform, day, account.TimeZone),
+                RunId = runId,
+                RowsWritten = metrics,
+                ConversionRowsWritten = conversions,
+                Control = control,
+            },
+            DateTime.UtcNow);
 
     private static bool Modes(string value, out IReadOnlyList<TikTokGranularity> modes)
     {

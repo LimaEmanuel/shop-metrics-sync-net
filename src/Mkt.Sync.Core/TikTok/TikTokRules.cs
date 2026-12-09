@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mkt.Sync.Core.Integrity;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -138,10 +139,16 @@ public static partial class TikTokRules
         return TimeSpan.FromSeconds(seconds);
     }
 
+    /// <summary>Tolerância do fechamento do gasto, em pontos percentuais.</summary>
+    public const decimal SpendTolerancePct = 1m;
+
+    /// <summary>Piso absoluto da tolerância, para o dia de gasto quase zero.</summary>
+    public const decimal SpendToleranceAbs = 0.05m;
+
     public static bool HasSpendGap(decimal accountSpend, decimal metricSpend)
     {
         var diff = Math.Abs(accountSpend - metricSpend);
-        var limit = Math.Max(Math.Abs(accountSpend) * 0.01m, 0.05m);
+        var limit = Math.Max(Math.Abs(accountSpend) * (SpendTolerancePct / 100m), SpendToleranceAbs);
         return diff > limit;
     }
 
@@ -500,10 +507,21 @@ public static partial class TikTokRules
             parsed.Add(new ParsedMetric(row, metric));
         }
 
+        // O controle que a conferência abaixo usa, guardado para a evidência.
+        var control = new Dictionary<string, DayControl>(StringComparer.Ordinal);
         foreach (var day in days)
         {
             var sum = parsed.Where(item => item.Metric.Date == day).Sum(item => item.Metric.Spend);
             var account = advertiserSpend.TryGetValue(day, out var spend) ? spend : 0m;
+            control[day] = new DayControl
+            {
+                Source = "report:advertiser_spend",
+                Currency = money,
+                StoredSpend = sum,
+                ControlSpend = account,
+                TolerancePct = SpendTolerancePct,
+                ToleranceAbs = SpendToleranceAbs,
+            };
             if (HasSpendGap(account, sum))
                 throw new TikTokIncompleteException(
                     "O gasto de "
@@ -536,7 +554,7 @@ public static partial class TikTokRules
         }
 
         var entities = EntitiesFor(stored.Select(metric => metric.CampaignPlatformId).Concat(funnel.Select(row => row.CampaignPlatformId)), campaigns, names, advertiserId);
-        return new TikTokSlice(entities, stored, funnel, allowed);
+        return new TikTokSlice(entities, stored, funnel, allowed, control);
     }
 
     private static TikTokMetric ReadMetric(TikTokRawRow row, bool hourly, string currency, IReadOnlySet<string> allowed)

@@ -10,7 +10,9 @@ public sealed record MetaAccount(
     string Id,
     string Name,
     string AccessToken,
-    IReadOnlyList<string> AdAccountIds);
+    IReadOnlyList<string> AdAccountIds,
+    /// <summary>Fuso da conta. É dele que sai o fim do dia em <c>DaySettle</c>.</summary>
+    string? TimeZone);
 
 public sealed class MetaAccountStore
 {
@@ -30,7 +32,7 @@ public sealed class MetaAccountStore
             var rows = await Sql.QueryAsync(
                 connection,
                 """
-                SELECT a.id, a.name, a.meta_ad_account_id, c.access_token, c.status
+                SELECT a.id, a.name, a.meta_ad_account_id, c.access_token, c.status, a.timezone
                 FROM accounts a
                 JOIN meta_connections c ON c.id COLLATE utf8mb4_unicode_ci = a.meta_connection_id
                 WHERE a.id = @p0
@@ -42,7 +44,8 @@ public sealed class MetaAccountStore
                     reader.IsDBNull(1) ? "" : reader.GetString(1),
                     reader.IsDBNull(2) ? null : reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetString(3),
-                    reader.IsDBNull(4) ? null : reader.GetString(4)),
+                    reader.IsDBNull(4) ? null : reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5)),
                 token);
             return rows.Count == 0 ? null : rows[0];
         }, cancellationToken);
@@ -83,7 +86,7 @@ public sealed class MetaAccountStore
         if (ids.Count == 0)
             throw new InvalidOperationException("Conexão Meta sem conta de anúncio para a conta " + accountId + ".");
 
-        return new MetaAccount(row.Id, row.Name, ReadSecret(row.AccessToken), ids);
+        return new MetaAccount(row.Id, row.Name, ReadSecret(row.AccessToken), ids, row.TimeZone);
     }
 
     private string ReadSecret(string stored)
@@ -107,5 +110,6 @@ public sealed class MetaAccountStore
         string Name,
         string? AdAccountId,
         string? AccessToken,
-        string? Status);
+        string? Status,
+        string? TimeZone);
 }

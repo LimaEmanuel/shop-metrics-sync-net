@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.Ecommerce.Uoou;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 
@@ -53,6 +54,7 @@ public static class UoouSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new EcommerceOrderStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         await using var client = new UoouClient(http, account.ApiBase, account.Token, account.ChannelCode);
         using var fetchGate = new SemaphoreSlim(UoouRules.DayConcurrency);
@@ -86,22 +88,9 @@ public static class UoouSyncCli
                     {
                         var saved = fetched.Truncated
                             ? await store.PersistAsync(
-                                account.Id, "uoou", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, syncCustomerHistory: false)
+                                account.Id, "uoou", account.TimeZone, account.LookbackMonths, fetched.Orders, Evidence(account, ymd, fetched.Orders.Count, fetched.Truncated ? "Listagem interrompida no teto de páginas" : null, runId), CancellationToken.None, syncCustomerHistory: false)
                             : await store.PersistAsync(
-                                account.Id, "uoou", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, bounds.From, bounds.To, syncCustomerHistory: false);
-                        if (fetched.Truncated)
-                        {
-                            await ledger.MarkPartialAsync(
-                                account.Id,
-                                "uoou",
-                                ymd,
-                                "Listagem interrompida no teto de páginas",
-                                CancellationToken.None);
-                        }
-                        else
-                        {
-                            await ledger.MarkSucceededAsync(account.Id, "uoou", ymd, DateTime.UtcNow, CancellationToken.None);
-                        }
+                                account.Id, "uoou", account.TimeZone, account.LookbackMonths, fetched.Orders, Evidence(account, ymd, fetched.Orders.Count, fetched.Truncated ? "Listagem interrompida no teto de páginas" : null, runId), CancellationToken.None, bounds.From, bounds.To, syncCustomerHistory: false);
 
                         Console.WriteLine($"[Uoou] ✓ {ymd}: {saved.Orders}/{fetched.ListedOrders} pedido(s), {saved.Items} item(ns), {fetched.SoldSkus} SKU(s)");
                     }
@@ -159,4 +148,25 @@ public static class UoouSyncCli
             : $"[Uoou] Concluído com {failedDays} dia(s) em falha.");
         return failedDays == 0 ? 0 : 1;
     }
+
+    private static DayEvidence Evidence(
+        UoouAccount account,
+        string ymd,
+        int orders,
+        string? partial,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = "uoou",
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt("uoou", ymd, account.TimeZone),
+                RunId = runId,
+                RowsWritten = orders,
+                DivergenceCode = partial is null ? null : "incomplete_listing",
+                DivergenceReason = partial,
+            },
+            DateTime.UtcNow);
 }

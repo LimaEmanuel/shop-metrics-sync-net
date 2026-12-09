@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Mkt.Sync.Core.Meta;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.Meta;
@@ -9,15 +11,23 @@ namespace Mkt.Sync.Persistence.Meta;
 public sealed class MetaDayStore
 {
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public MetaDayStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
     }
 
     /// <summary>
     /// Troca a granularidade do dia. Dia validado sem linha também apaga,
     /// para um gasto que zerou não permanecer. A outra granularidade fica.
+    ///
+    /// A evidência e a projeção do ledger entram na mesma transação, depois dos
+    /// INSERTs: se qualquer uma falhar, o dia inteiro volta atrás. Não existe
+    /// caminho que grave métrica sem evidência.
     /// </summary>
     public async Task ReplaceAsync(
         string accountId,
@@ -26,8 +36,10 @@ public sealed class MetaDayStore
         IReadOnlyList<MetaMetric> metrics,
         IReadOnlyList<MetaConversion> conversions,
         bool replaceWhenEmpty,
+        DayEvidence evidence,
         CancellationToken cancellationToken)
     {
+        RequireMatch(evidence, accountId, day, granularity);
         if (!replaceWhenEmpty && metrics.Count == 0 && conversions.Count == 0)
             return;
 
@@ -48,9 +60,11 @@ public sealed class MetaDayStore
                 [accountId, MetaRules.Platform, day, granularity],
                 cancellationToken);
             if (metrics.Count > 0)
-                await InsertMetricsAsync(connection, transaction, accountId, metrics, cancellationToken);
+                await InsertMetricsAsync(connection, transaction, accountId, metrics, evidence.WrittenAt, cancellationToken);
             if (conversions.Count > 0)
-                await InsertConversionsAsync(connection, transaction, accountId, conversions, cancellationToken);
+                await InsertConversionsAsync(connection, transaction, accountId, conversions, evidence.WrittenAt, cancellationToken);
+            await _evidence.UpsertInTransactionAsync(connection, transaction, evidence, cancellationToken);
+            await _ledger.ProjectInTransactionAsync(connection, transaction, evidence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }, cancellationToken);
     }
@@ -207,14 +221,33 @@ public sealed class MetaDayStore
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// A evidência tem de falar do mesmo recorte que está sendo gravado. Errar
+    /// isso marcaria um dia com a conferência de outro.
+    /// </summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string day, string granularity)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != MetaRules.Platform
+            || evidence.Ymd != day
+            || evidence.Granularity != granularity)
+        {
+            throw new ArgumentException(
+                "Evidência de outro recorte: " + evidence.Platform + " " + evidence.Ymd + " " + evidence.Granularity
+                + " para " + MetaRules.Platform + " " + day + " " + granularity + ".",
+                nameof(evidence));
+        }
+    }
+
     private static async Task InsertMetricsAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<MetaMetric> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 40;
+        const int width = 41;
         for (var offset = 0; offset < rows.Count; offset += MetaRules.InsertChunk)
         {
             var count = Math.Min(MetaRules.InsertChunk, rows.Count - offset);
@@ -264,6 +297,9 @@ public sealed class MetaDayStore
                 args.Add(MetaRules.Currency);
                 args.Add(row.Video3Sec);
                 args.Add(row.VideoThruPlay);
+                // Mesmo instante do `written_at` da evidência: é o que liga a
+                // fatia de métrica à coleta que a produziu.
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -277,7 +313,7 @@ public sealed class MetaDayStore
                    ad_platform_id, ad_name, impressions, reach, frequency, clicks, link_clicks,
                    spend, conversions, conversion_value, engagements, shares, comments, likes, saves,
                    video_views, video_p25, video_p50, video_p75, video_p100,
-                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay)
+                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),
@@ -291,9 +327,10 @@ public sealed class MetaDayStore
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<MetaConversion> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 15;
+        const int width = 16;
         for (var offset = 0; offset < rows.Count; offset += MetaRules.InsertChunk)
         {
             var count = Math.Min(MetaRules.InsertChunk, rows.Count - offset);
@@ -318,6 +355,7 @@ public sealed class MetaDayStore
                 args.Add(Sql.Money(row.Conversions));
                 args.Add(Sql.Money(row.ConversionValue));
                 args.Add(Sql.Money(row.CostPerConversion));
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -329,7 +367,7 @@ public sealed class MetaDayStore
                   (id, account_id, platform, granularity, date, hour,
                    campaign_platform_id, adgroup_platform_id, ad_platform_id,
                    conversion_action, conversion_source, conversion_category,
-                   conversions, conversion_value, cost_per_conversion)
+                   conversions, conversion_value, cost_per_conversion, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),

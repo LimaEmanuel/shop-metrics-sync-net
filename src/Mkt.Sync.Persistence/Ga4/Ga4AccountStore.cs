@@ -9,6 +9,7 @@ namespace Mkt.Sync.Persistence.Ga4;
 public sealed record Ga4Account(
     string Id,
     string Name,
+    string? TimeZone,
     string PropertyId,
     string ClientId,
     string ClientSecret,
@@ -33,7 +34,7 @@ public sealed class Ga4AccountStore
             var rows = await Sql.QueryAsync(
                 connection,
                 """
-                SELECT a.id, a.name, a.type, a.ga4_property_id, a.ga4_selected_events,
+                SELECT a.id, a.name, a.timezone, a.type, a.ga4_property_id, a.ga4_selected_events,
                        a.ga4_filter_type, a.ga4_filter_value, a.ga4_web_stream_id,
                        g.client_id, g.client_secret, g.refresh_token, g.status
                 FROM accounts a
@@ -54,7 +55,8 @@ public sealed class Ga4AccountStore
                     reader.IsDBNull(8) ? null : reader.GetString(8),
                     reader.IsDBNull(9) ? null : reader.GetString(9),
                     reader.IsDBNull(10) ? null : reader.GetString(10),
-                    reader.IsDBNull(11) ? null : reader.GetString(11)),
+                    reader.IsDBNull(11) ? null : reader.GetString(11),
+                    reader.IsDBNull(12) ? null : reader.GetString(12)),
                 token);
             if (rows.Count == 0)
                 return null;
@@ -93,6 +95,7 @@ public sealed class Ga4AccountStore
         return new Ga4Account(
             row.Id,
             row.Name,
+            row.TimeZone,
             ConnectionIds.Ga4Property(row.PropertyId),
             row.ClientId.Trim(),
             ReadSecret(row.ClientSecret),
@@ -126,6 +129,7 @@ public sealed class Ga4AccountStore
     private sealed record AccountRow(
         string Id,
         string Name,
+        string? TimeZone,
         string? Type,
         string? PropertyId,
         string? Events,

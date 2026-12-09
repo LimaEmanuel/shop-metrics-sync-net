@@ -1,6 +1,8 @@
 using System.Globalization;
 using Mkt.Sync.Core.AppleAds;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.AppleAds;
@@ -8,10 +10,14 @@ namespace Mkt.Sync.Persistence.AppleAds;
 public sealed class AppleAdsDayStore
 {
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public AppleAdsDayStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
     }
 
     /// <summary>
@@ -24,8 +30,10 @@ public sealed class AppleAdsDayStore
         string granularity,
         IReadOnlyList<AppleAdsMetric> metrics,
         bool replaceWhenEmpty,
+        DayEvidence evidence,
         CancellationToken cancellationToken)
     {
+        RequireMatch(evidence, accountId, day, granularity);
         if (!replaceWhenEmpty && metrics.Count == 0)
             return;
 
@@ -46,7 +54,9 @@ public sealed class AppleAdsDayStore
                 [accountId, AppleAdsRules.Platform, day, granularity],
                 cancellationToken);
             if (metrics.Count > 0)
-                await InsertMetricsAsync(connection, transaction, accountId, metrics, cancellationToken);
+                await InsertMetricsAsync(connection, transaction, accountId, metrics, evidence.WrittenAt, cancellationToken);
+            await _evidence.UpsertInTransactionAsync(connection, transaction, evidence, cancellationToken);
+            await _ledger.ProjectInTransactionAsync(connection, transaction, evidence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }, cancellationToken);
     }
@@ -149,14 +159,33 @@ public sealed class AppleAdsDayStore
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// A evidência tem de falar do mesmo recorte que está sendo gravado. Errar
+    /// isso marcaria um dia com a conferência de outro.
+    /// </summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string day, string granularity)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != AppleAdsRules.Platform
+            || evidence.Ymd != day
+            || evidence.Granularity != granularity)
+        {
+            throw new ArgumentException(
+                "Evidência de outro recorte: " + evidence.Platform + " " + evidence.Ymd + " " + evidence.Granularity
+                + " para " + AppleAdsRules.Platform + " " + day + " " + granularity + ".",
+                nameof(evidence));
+        }
+    }
+
     private static async Task InsertMetricsAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<AppleAdsMetric> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 40;
+        const int width = 41;
         for (var offset = 0; offset < rows.Count; offset += AppleAdsRules.InsertChunk)
         {
             var count = Math.Min(AppleAdsRules.InsertChunk, rows.Count - offset);
@@ -206,6 +235,8 @@ public sealed class AppleAdsDayStore
                 args.Add(Cut(row.Currency, 3));
                 args.Add(0L);
                 args.Add(0L);
+                // Mesmo instante do `written_at` da evidência.
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -219,7 +250,7 @@ public sealed class AppleAdsDayStore
                    ad_platform_id, ad_name, impressions, reach, frequency, clicks, link_clicks,
                    spend, conversions, conversion_value, engagements, shares, comments, likes, saves,
                    video_views, video_p25, video_p50, video_p75, video_p100,
-                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay)
+                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),

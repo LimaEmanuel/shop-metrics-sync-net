@@ -10,6 +10,9 @@ namespace Mkt.Sync.Core.Ga4;
 /// </summary>
 public static partial class Ga4Rules
 {
+    /// <summary>O nome da plataforma no banco.</summary>
+    public const string Platform = "ga4";
+
     public const int RangeDays = 7;
     public const int RequestConcurrency = 8;
     public const int PageSize = 100_000;

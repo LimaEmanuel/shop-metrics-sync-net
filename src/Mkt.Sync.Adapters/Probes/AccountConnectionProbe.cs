@@ -12,6 +12,7 @@ public sealed class AccountConnectionProbe(HttpClient http)
         var googleTokens = new ConcurrentDictionary<string, Lazy<Task<string>>>();
         var microsoftTokens = new ConcurrentDictionary<string, Lazy<Task<string>>>();
         var appleTokens = new ConcurrentDictionary<string, Lazy<Task<string>>>();
+        var appsFlyerLists = new ConcurrentDictionary<string, Lazy<Task<AppsFlyerAppList>>>();
         var uappiGates = new ConcurrentDictionary<string, SemaphoreSlim>();
         var results = new ConcurrentBag<ConnectionCheck>();
 
@@ -20,7 +21,7 @@ public sealed class AccountConnectionProbe(HttpClient http)
             new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = cancellationToken },
             async (target, token) =>
             {
-                results.Add(await ProbeOneAsync(target, googleTokens, microsoftTokens, appleTokens, uappiGates, token));
+                results.Add(await ProbeOneAsync(target, googleTokens, microsoftTokens, appleTokens, appsFlyerLists, uappiGates, token));
             });
 
         return results
@@ -35,6 +36,7 @@ public sealed class AccountConnectionProbe(HttpClient http)
         ConcurrentDictionary<string, Lazy<Task<string>>> googleTokens,
         ConcurrentDictionary<string, Lazy<Task<string>>> microsoftTokens,
         ConcurrentDictionary<string, Lazy<Task<string>>> appleTokens,
+        ConcurrentDictionary<string, Lazy<Task<AppsFlyerAppList>>> appsFlyerLists,
         ConcurrentDictionary<string, SemaphoreSlim> uappiGates,
         CancellationToken cancellationToken)
     {
@@ -54,6 +56,7 @@ public sealed class AccountConnectionProbe(HttpClient http)
                 ConnectionPlatforms.OpenAiAds => await OpenAiProbe.Run(http, target, cancellationToken),
                 ConnectionPlatforms.RtbHouse => await RtbHouseProbe.Run(http, target, cancellationToken),
                 ConnectionPlatforms.AppleAds => await AppleAdsProbe.Account(http, target, await AppleToken(target, appleTokens, cancellationToken), cancellationToken),
+                ConnectionPlatforms.AppsFlyer => await AppsFlyerAsync(target, appsFlyerLists, cancellationToken),
                 ConnectionPlatforms.Vtex => await VtexProbe.Run(http, target, cancellationToken),
                 ConnectionPlatforms.Shopify => await ShopifyProbe.Run(http, target, cancellationToken),
                 ConnectionPlatforms.Nuvemshop => await NuvemshopProbe.Run(http, target, cancellationToken),
@@ -89,6 +92,24 @@ public sealed class AccountConnectionProbe(HttpClient http)
     {
         var key = target.ConnectionId ?? target.AccountId;
         return cache.GetOrAdd(key, _ => new Lazy<Task<string>>(() => MicrosoftProbe.RefreshAsync(http, target, cancellationToken))).Value;
+    }
+
+    private async Task<ConnectionCheck> AppsFlyerAsync(
+        ConnectionTarget target,
+        ConcurrentDictionary<string, Lazy<Task<AppsFlyerAppList>>> cache,
+        CancellationToken cancellationToken)
+    {
+        var token = target.Field("apiToken");
+        if (string.IsNullOrWhiteSpace(token))
+            return ProbeResults.Down(target, null, "API token da AppsFlyer ausente.");
+        if (string.IsNullOrWhiteSpace(target.Target))
+            return ProbeResults.Down(target, null, "Conexão AppsFlyer sem app ligado.");
+
+        var key = target.ConnectionId ?? target.AccountId;
+        var list = await cache.GetOrAdd(
+            key,
+            _ => new Lazy<Task<AppsFlyerAppList>>(() => AppsFlyerProbe.ListAsync(http, token, cancellationToken))).Value;
+        return AppsFlyerProbe.Decide(target, list);
     }
 
     private Task<string> AppleToken(

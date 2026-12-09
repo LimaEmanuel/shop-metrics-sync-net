@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 namespace Mkt.Sync.Core.RtbHouse;
 
 public enum RtbHouseGranularity
@@ -112,9 +113,17 @@ public sealed record RtbHouseSlice(
     IReadOnlyList<RtbHouseMetric> Metrics,
     IReadOnlyList<RtbHouseConversion> Conversions,
     IReadOnlySet<string> ValidatedDays,
-    IReadOnlyDictionary<string, string> OpenDays)
+    IReadOnlyDictionary<string, string> OpenDays,
+    IReadOnlyDictionary<string, DayControl> Control)
 {
-    public static RtbHouseSlice Empty { get; } = new([], [], [], new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal));
+    public static RtbHouseSlice Empty { get; } = new(
+        [], [], [],
+        new HashSet<string>(StringComparer.Ordinal),
+        new Dictionary<string, string>(StringComparer.Ordinal),
+        new Dictionary<string, DayControl>(StringComparer.Ordinal));
+
+    /// <summary>O controle do dia: o summary somado contra o detalhe, de todos os advertisers.</summary>
+    public DayControl? ControlFor(string day) => Control.GetValueOrDefault(day);
 
     public (IReadOnlyList<RtbHouseMetric> Metrics, IReadOnlyList<RtbHouseConversion> Conversions) ForDay(string day)
         => (

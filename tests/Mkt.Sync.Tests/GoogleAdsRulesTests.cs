@@ -86,7 +86,7 @@ public class GoogleAdsRulesTests
                      "segments":{"date":"2026-01-02","conversionActionCategory":"PAGE_VIEW"}}
                     """),
             ],
-            [Row("""{"metrics":{"costMicros":"3500000"}}""")]);
+            [Row("""{"segments":{"date":"2026-01-02"},"metrics":{"costMicros":"3500000"}}""")]);
 
         Assert.Equal(2, slice.Metrics.Count);
         var ad = Assert.Single(slice.Metrics, metric => metric.EntityLevel == "ad");
@@ -110,7 +110,9 @@ public class GoogleAdsRulesTests
         Assert.Equal(["funnel", "funnel", "primary"], slice.Conversions.Select(conversion => conversion.ConversionCategory).ToArray());
         Assert.Equal("unknown", slice.Conversions[1].ConversionAction);
         Assert.Equal(2m / 2m, slice.Conversions[0].CostPerConversion);
-        Assert.False(slice.SpendGap);
+        // O controle agora é por dia, e o dia fecha.
+        Assert.Contains("2026-01-02", slice.ValidatedDays);
+        Assert.Equal(3.5m, slice.ControlFor("2026-01-02")!.ControlSpend);
     }
 
     [Fact]
@@ -154,7 +156,7 @@ public class GoogleAdsRulesTests
                      "segments":{"date":"2026-01-02","hour":-1,"conversionActionCategory":"PURCHASE","conversionActionName":"Compra"}}
                     """),
             ],
-            [Row("""{"metrics":{"costMicros":"2500000"}}""")]);
+            [Row("""{"segments":{"date":"2026-01-02"},"metrics":{"costMicros":"2500000"}}""")]);
 
         Assert.Equal(2, slice.Metrics.Count);
         var rolled = slice.Metrics.Single(metric => metric.CampaignPlatformId == "9");
@@ -173,7 +175,7 @@ public class GoogleAdsRulesTests
         Assert.Equal("APP_CAMPAIGN", data.RootElement.GetProperty("channelSubType").GetString());
         Assert.Equal("OPTIMIZE_IN_APP_CONVERSIONS_TARGET_INSTALL_COST", data.RootElement.GetProperty("appBiddingGoal").GetString());
         Assert.Empty(slice.Conversions);
-        Assert.False(slice.SpendGap);
+        Assert.Contains("2026-01-02", slice.ValidatedDays);
     }
 
     [Fact]
@@ -185,7 +187,7 @@ public class GoogleAdsRulesTests
             [Row("""{"campaign":{"id":"1","name":"Vazio","status":"ENABLED"},"adGroup":{},"adGroupAd":{"ad":{}},"metrics":{"impressions":"0","clicks":"0","costMicros":"0"},"segments":{"date":"2026-01-02"}}""")],
             [],
             [],
-            [Row("""{"metrics":{"costMicros":"0"}}""")]);
+            [Row("""{"segments":{"date":"2026-01-02"},"metrics":{"costMicros":"0"}}""")]);
         Assert.Empty(empty.Metrics);
 
         var stray = Assert.Throws<GoogleAdsStrayDateException>(() => GoogleAdsRules.Assemble(
@@ -196,6 +198,18 @@ public class GoogleAdsRulesTests
             [],
             []));
         Assert.Contains("2026-01-03", stray.Message, StringComparison.Ordinal);
+
+        // O dia que não fecha contra o gasto da conta fica de fora: o coletor não o grava.
+        var gap = GoogleAdsRules.Assemble(
+            GoogleAdsGranularity.Daily,
+            ["2026-01-02"],
+            [Row("""{"campaign":{"id":"1","name":"Meia","status":"ENABLED"},"adGroup":{"id":"2"},"adGroupAd":{"ad":{"id":"3"}},"metrics":{"impressions":"10","clicks":"1","costMicros":"1000000"},"segments":{"date":"2026-01-02"}}""")],
+            [],
+            [],
+            [Row("""{"segments":{"date":"2026-01-02"},"metrics":{"costMicros":"2000000"}}""")]);
+        Assert.DoesNotContain("2026-01-02", gap.ValidatedDays);
+        Assert.Equal(2m, gap.ControlFor("2026-01-02")!.ControlSpend);
+        Assert.Equal(1m, gap.ControlFor("2026-01-02")!.StoredSpend);
 
         Assert.True(GoogleAdsRules.HasSpendGap(100m, 90m));
         Assert.False(GoogleAdsRules.HasSpendGap(100m, 99.5m));

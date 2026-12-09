@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 namespace Mkt.Sync.Core.GoogleAds;
 
 public enum GoogleAdsGranularity
@@ -62,10 +63,16 @@ public sealed record GoogleAdsSlice(
     IReadOnlyList<GoogleAdsEntity> Entities,
     IReadOnlyList<GoogleAdsMetric> Metrics,
     IReadOnlyList<GoogleAdsConversion> Conversions,
-    decimal AccountSpend,
-    bool SpendGap)
+    IReadOnlySet<string> ValidatedDays,
+    IReadOnlyDictionary<string, DayControl> Control)
 {
-    public static GoogleAdsSlice Empty { get; } = new([], [], [], 0m, false);
+    public static GoogleAdsSlice Empty { get; } = new(
+        [], [], [],
+        new HashSet<string>(StringComparer.Ordinal),
+        new Dictionary<string, DayControl>(StringComparer.Ordinal));
+
+    /// <summary>O controle do dia: o gasto da conta contra a soma das campanhas.</summary>
+    public DayControl? ControlFor(string day) => Control.GetValueOrDefault(day);
 
     public (IReadOnlyList<GoogleAdsMetric> Metrics, IReadOnlyList<GoogleAdsConversion> Conversions) ForDay(string day)
         => (
@@ -80,6 +87,15 @@ public sealed class GoogleAdsStrayDateException : InvalidOperationException
 {
     public GoogleAdsStrayDateException(string from, string to, string date)
         : base($"Recorte {from}..{to} trouxe linha fora do período ({date}).")
+    {
+    }
+}
+
+/// <summary>O dia não fecha contra o gasto da conta e não pode ser gravado.</summary>
+public sealed class GoogleAdsIncompleteException : InvalidOperationException
+{
+    public GoogleAdsIncompleteException(string message)
+        : base(message)
     {
     }
 }

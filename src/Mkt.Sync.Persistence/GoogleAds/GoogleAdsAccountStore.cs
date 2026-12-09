@@ -8,6 +8,7 @@ namespace Mkt.Sync.Persistence.GoogleAds;
 public sealed record GoogleAdsAccount(
     string Id,
     string Name,
+    string? TimeZone,
     string CustomerId,
     string? LoginCustomerId,
     string ClientId,
@@ -33,7 +34,7 @@ public sealed class GoogleAdsAccountStore
             var rows = await Sql.QueryAsync(
                 connection,
                 """
-                SELECT a.id, a.name, a.google_ads_customer_id, a.google_ads_login_customer_id,
+                SELECT a.id, a.name, a.timezone, a.google_ads_customer_id, a.google_ads_login_customer_id,
                        g.client_id, g.client_secret, g.developer_token, g.refresh_token, g.status
                 FROM accounts a
                 JOIN google_connections g ON g.id COLLATE utf8mb4_unicode_ci = a.google_connection_id
@@ -50,7 +51,8 @@ public sealed class GoogleAdsAccountStore
                     reader.IsDBNull(5) ? null : reader.GetString(5),
                     reader.IsDBNull(6) ? null : reader.GetString(6),
                     reader.IsDBNull(7) ? null : reader.GetString(7),
-                    reader.IsDBNull(8) ? null : reader.GetString(8)),
+                    reader.IsDBNull(8) ? null : reader.GetString(8),
+                    reader.IsDBNull(9) ? null : reader.GetString(9)),
                 token);
             return rows.Count == 0 ? null : rows[0];
         }, cancellationToken);
@@ -70,6 +72,7 @@ public sealed class GoogleAdsAccountStore
         return new GoogleAdsAccount(
             row.Id,
             row.Name,
+            row.TimeZone,
             ConnectionIds.GoogleCustomer(row.CustomerId),
             string.IsNullOrWhiteSpace(login) ? null : login,
             row.ClientId.Trim(),
@@ -97,6 +100,7 @@ public sealed class GoogleAdsAccountStore
     private sealed record AccountRow(
         string Id,
         string Name,
+        string? TimeZone,
         string? CustomerId,
         string? LoginCustomerId,
         string? ClientId,

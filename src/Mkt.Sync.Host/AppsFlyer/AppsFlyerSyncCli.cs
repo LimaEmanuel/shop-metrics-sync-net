@@ -3,9 +3,11 @@ using Mkt.Sync.Core.AppsFlyer;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.AppsFlyer;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 
 namespace Mkt.Sync.Host.AppsFlyer;
 
@@ -54,6 +56,8 @@ public static class AppsFlyerSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new AppsFlyerDayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var evidenceStore = new DayEvidenceStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 4);
         using var client = new AppsFlyerClient(http, account.ApiToken);
         var collector = new AppsFlyerCollector(
@@ -81,7 +85,13 @@ public static class AppsFlyerSyncCli
                             throw new AppsFlyerIncompleteException("O dia " + day + " não fechou.");
 
                         var rows = slice.Metrics.Where(metric => metric.Date == day).ToArray();
-                        await store.ReplaceMetricsAsync(account.Id, day, appIds, rows, CancellationToken.None);
+                        await store.ReplaceMetricsAsync(
+                            account.Id,
+                            day,
+                            appIds,
+                            rows,
+                            Evidence(account, day, rows.Length, null, runId),
+                            CancellationToken.None);
                         Console.WriteLine($"[AppsFlyer] ✓ {day}: {rows.Length} métricas");
                     }
                 }
@@ -109,17 +119,13 @@ public static class AppsFlyerSyncCli
                 await persistGate.WaitAsync(CancellationToken.None);
                 try
                 {
-                    if (message is null)
+                    // Dia sem recado já ganhou evidência e ledger na transação da
+                    // escrita. Só o parcial precisa de uma correção depois dela.
+                    if (message is not null)
                     {
-                        await ledger.MarkStatusAsync(
-                            account.Id,
-                            AppsFlyerRules.Platform,
-                            day,
-                            AppsFlyerRules.CompletionStatus(day, DateTime.UtcNow, account.TimeZone),
+                        await evidenceStore.MarkDivergedAsync(
+                            Evidence(account, day, null, message, runId),
                             CancellationToken.None);
-                    }
-                    else
-                    {
                         await ledger.MarkPartialAsync(account.Id, AppsFlyerRules.Platform, day, message, CancellationToken.None);
                         Console.Error.WriteLine($"[AppsFlyer] {day} parcial: {message}");
                     }
@@ -152,6 +158,27 @@ public static class AppsFlyerSyncCli
             : $"[AppsFlyer] Concluído com {result.FailedDays} dia(s) em falha.");
         return 1;
     }
+
+    private static DayEvidence Evidence(
+        AppsFlyerAccount account,
+        string day,
+        int? rows,
+        string? partial,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = AppsFlyerRules.Platform,
+                Ymd = day,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt(AppsFlyerRules.Platform, day, account.TimeZone),
+                RunId = runId,
+                RowsWritten = rows,
+                DivergenceCode = partial is null ? null : "appsflyer_partial",
+                DivergenceReason = partial,
+            },
+            DateTime.UtcNow);
 
     private static async Task FailAsync(
         SyncLedgerStore ledger,

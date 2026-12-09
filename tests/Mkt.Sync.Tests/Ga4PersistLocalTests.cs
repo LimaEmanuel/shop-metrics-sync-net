@@ -1,4 +1,5 @@
 using Mkt.Sync.Core.Ga4;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ga4;
 using MySqlConnector;
@@ -9,6 +10,7 @@ namespace Mkt.Sync.Tests;
 /// Grava o mesmo dia duas vezes no MySQL local e confere que a segunda passagem
 /// não duplica. A conta de teste é criada e removida aqui. Nenhuma API é chamada.
 /// </summary>
+[Collection("persist-local")]
 public class Ga4PersistLocalTests
 {
     private const string AccountId = "mkt-sync-test-ga4";
@@ -26,23 +28,44 @@ public class Ga4PersistLocalTests
         try
         {
             var store = new Ga4DayStore(new SyncDatabase(databaseUrl));
-            var first = await store.ReplaceAsync(AccountId, DayData(two: true), CancellationToken.None);
+            var first = await store.ReplaceAsync(AccountId, DayData(two: true), Evidence(), CancellationToken.None);
             Assert.Equal(new Ga4Persisted(2, 1, 2, 2), first);
             Assert.Equal((2, 1, 2, 2), await CountsAsync(connectionString));
             Assert.Equal(-1, await HourAsync(connectionString));
 
-            var second = await store.ReplaceAsync(AccountId, DayData(two: true), CancellationToken.None);
+            // O dia é antigo e fecha; a evidência e o ledger dizem a mesma coisa.
+            Assert.Equal("closed", await TextAsync(connectionString, "SELECT state FROM sync_day_evidence WHERE account_id = @a AND date = @d AND granularity = 'daily'"));
+            Assert.Equal("complete", await TextAsync(connectionString, "SELECT status FROM sync_ledger WHERE account_id = @a AND platform = 'ga4' AND date = @d"));
+
+            var second = await store.ReplaceAsync(AccountId, DayData(two: true), Evidence(), CancellationToken.None);
             Assert.Equal(new Ga4Persisted(2, 1, 2, 2), second);
             Assert.Equal((2, 1, 2, 2), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, DayData(two: false), CancellationToken.None);
+            await store.ReplaceAsync(AccountId, DayData(two: false), Evidence(), CancellationToken.None);
             Assert.Equal((1, 0, 1, 1), await CountsAsync(connectionString));
+
+            // A evidência de outro dia não passa pelo caminho de escrita.
+            await Assert.ThrowsAsync<ArgumentException>(() => store.ReplaceAsync(
+                AccountId, DayData(two: false), Evidence("2001-03-05"), CancellationToken.None));
         }
         finally
         {
             await CleanAsync(connectionString);
         }
     }
+
+    private static DayEvidence Evidence(string? ymd = null)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = AccountId,
+                Platform = Ga4Rules.Platform,
+                Ymd = ymd ?? Day,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt(Ga4Rules.Platform, ymd ?? Day, "America/Sao_Paulo"),
+                RunId = DayEvidence.NewRunId(),
+            },
+            DateTime.UtcNow);
 
     private static Ga4DayData DayData(bool two)
     {
@@ -97,6 +120,16 @@ public class Ga4PersistLocalTests
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
+    private static async Task<string> TextAsync(string connectionString, string sql)
+    {
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new MySqlCommand(sql, connection);
+        command.Parameters.AddWithValue("@a", AccountId);
+        command.Parameters.AddWithValue("@d", Day);
+        return Convert.ToString(await command.ExecuteScalarAsync()) ?? "";
+    }
+
     private static async Task CreateAccountAsync(string connectionString)
     {
         await using var connection = new MySqlConnection(connectionString);
@@ -126,6 +159,9 @@ public class Ga4PersistLocalTests
             "DELETE FROM ga4_event_metrics WHERE account_id = @a",
             "DELETE FROM ga4_transactions WHERE account_id = @a",
             "DELETE FROM ga4_transaction_items WHERE account_id = @a",
+            "DELETE FROM ga4_product_event_daily WHERE account_id = @a",
+            "DELETE FROM sync_ledger WHERE account_id = @a",
+            "DELETE FROM sync_day_evidence WHERE account_id = @a",
             "DELETE FROM accounts WHERE id = @a",
         })
         {

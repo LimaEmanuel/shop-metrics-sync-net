@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.Ecommerce.Uappi;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 
@@ -50,6 +51,7 @@ public static class UappiSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new EcommerceOrderStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         await using var client = new UappiClient(
             http,
@@ -78,22 +80,9 @@ public static class UappiSyncCli
                     {
                         var saved = fetched.Truncated
                             ? await store.PersistAsync(
-                                account.Id, "uappi", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, syncCustomerHistory: false)
+                                account.Id, "uappi", account.TimeZone, account.LookbackMonths, fetched.Orders, Evidence(account, ymd, fetched.Orders.Count, fetched.Truncated ? "Listagem interrompida no teto de páginas" : null, runId), CancellationToken.None, syncCustomerHistory: false)
                             : await store.PersistAsync(
-                                account.Id, "uappi", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, bounds.From, bounds.To, syncCustomerHistory: false);
-                        if (fetched.Truncated)
-                        {
-                            await ledger.MarkPartialAsync(
-                                account.Id,
-                                "uappi",
-                                ymd,
-                                "Listagem interrompida no teto de páginas",
-                                CancellationToken.None);
-                        }
-                        else
-                        {
-                            await ledger.MarkSucceededAsync(account.Id, "uappi", ymd, DateTime.UtcNow, CancellationToken.None);
-                        }
+                                account.Id, "uappi", account.TimeZone, account.LookbackMonths, fetched.Orders, Evidence(account, ymd, fetched.Orders.Count, fetched.Truncated ? "Listagem interrompida no teto de páginas" : null, runId), CancellationToken.None, bounds.From, bounds.To, syncCustomerHistory: false);
 
                         Console.WriteLine($"[Uappi] ✓ {ymd}: {saved.Orders}/{fetched.ListedOrders} pedido(s), {saved.Items} item(ns), {fetched.SoldSkus} SKU(s)");
                     }
@@ -151,4 +140,25 @@ public static class UappiSyncCli
             : $"[Uappi] Concluído com {failedDays} dia(s) em falha.");
         return failedDays == 0 ? 0 : 1;
     }
+
+    private static DayEvidence Evidence(
+        UappiAccount account,
+        string ymd,
+        int orders,
+        string? partial,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = "uappi",
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt("uappi", ymd, account.TimeZone),
+                RunId = runId,
+                RowsWritten = orders,
+                DivergenceCode = partial is null ? null : "incomplete_listing",
+                DivergenceReason = partial,
+            },
+            DateTime.UtcNow);
 }

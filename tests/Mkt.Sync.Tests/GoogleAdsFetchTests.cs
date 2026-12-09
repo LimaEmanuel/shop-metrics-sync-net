@@ -21,7 +21,7 @@ public class GoogleAdsFetchTests
 
         Assert.Empty(slice.Metrics);
         Assert.Empty(slice.Conversions);
-        Assert.Equal(0m, slice.AccountSpend);
+        Assert.Equal(0m, slice.ControlFor("2026-01-02")!.ControlSpend);
         Assert.True(handler.MaxInFlight >= 4);
         Assert.Equal(4, handler.Calls);
         Assert.Equal(4, client.Operations);
@@ -68,7 +68,7 @@ public class GoogleAdsFetchTests
         Assert.Equal(5, handler.Calls);
         Assert.Empty(slice.Metrics);
         Assert.Empty(slice.Conversions);
-        Assert.Equal(0m, slice.AccountSpend);
+        Assert.Equal(0m, slice.ControlFor("2026-01-02")!.ControlSpend);
     }
 
     [Fact]

@@ -55,17 +55,21 @@ public sealed class GoogleAdsCollector
 
         var rows = tasks.Select(task => task.Result).ToArray();
         var slice = GoogleAdsRules.Assemble(granularity, days, rows[0], rows[1], rows[2], rows[3]);
-        if (slice.SpendGap)
+        // O dia que não fecha contra o gasto da conta não é gravado — antes isto
+        // era só um aviso no stderr e o dia ia para o banco assim mesmo.
+        foreach (var day in days)
         {
+            if (slice.ValidatedDays.Contains(day))
+                continue;
+
+            var control = slice.ControlFor(day);
             Console.Error.WriteLine(
                 "[Google Ads] ⚠ Gasto "
-                + days[0]
-                + ".."
-                + days[^1]
+                + day
                 + ": conta="
-                + slice.AccountSpend.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+                + (control?.ControlSpend ?? 0m).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
                 + " métricas="
-                + slice.Metrics.Sum(metric => metric.Spend).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
+                + (control?.StoredSpend ?? 0m).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
         }
 
         return slice;

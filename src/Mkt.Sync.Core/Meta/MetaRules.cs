@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mkt.Sync.Core.Integrity;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -158,10 +159,16 @@ public static class MetaRules
         return TimeSpan.FromSeconds(seconds);
     }
 
+    /// <summary>Tolerância do fechamento do gasto, em pontos percentuais.</summary>
+    public const decimal SpendTolerancePct = 1m;
+
+    /// <summary>Piso absoluto da tolerância, para o dia de gasto quase zero.</summary>
+    public const decimal SpendToleranceAbs = 0.05m;
+
     public static bool HasSpendGap(decimal accountSpend, decimal metricSpend)
     {
         var diff = Math.Abs(accountSpend - metricSpend);
-        var limit = Math.Max(Math.Abs(accountSpend) * 0.01m, 0.05m);
+        var limit = Math.Max(Math.Abs(accountSpend) * (SpendTolerancePct / 100m), SpendToleranceAbs);
         return diff > limit;
     }
 
@@ -604,6 +611,8 @@ public static class MetaRules
         var entities = new Dictionary<string, MetaEntity>(StringComparer.Ordinal);
         var metrics = new List<MetaMetric>();
         var conversions = new List<MetaConversion>();
+        // Somado sobre as contas de anúncio: é o controle que vai para a evidência.
+        var control = new Dictionary<string, DayControl>(StringComparer.Ordinal);
 
         foreach (var account in accounts)
         {
@@ -624,6 +633,17 @@ public static class MetaRules
                 var accountSpend = account.AccountSpend.GetValueOrDefault(day);
                 if (HasSpendGap(accountSpend, metricSpend))
                     throw new MetaIncompleteException(SpendGapMessage(day, accountSpend, metricSpend));
+
+                var running = control.GetValueOrDefault(day);
+                control[day] = new DayControl
+                {
+                    Source = "insights:account_spend",
+                    Currency = Currency,
+                    StoredSpend = (running?.StoredSpend ?? 0m) + metricSpend,
+                    ControlSpend = (running?.ControlSpend ?? 0m) + accountSpend,
+                    TolerancePct = SpendTolerancePct,
+                    ToleranceAbs = SpendToleranceAbs,
+                };
             }
 
             if (!hourly && NeedsThruPlay(account.Insights) && account.ThruPlay is null)
@@ -650,7 +670,8 @@ public static class MetaRules
             entities.Values.ToArray(),
             DedupeMetrics(metrics),
             DedupeConversions(priced),
-            allowed);
+            allowed,
+            control);
     }
 
     public static MetaCreative? ReadCreative(string adId, JsonElement row)

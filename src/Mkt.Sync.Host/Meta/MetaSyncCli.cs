@@ -3,6 +3,7 @@ using Mkt.Sync.Adapters.Meta;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.Meta;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -60,6 +61,8 @@ public static class MetaSyncCli
         var collector = new MetaCollector(client, account.AdAccountIds);
         using var persistGate = new SemaphoreSlim(1, 1);
         var adIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        // Um id por execução: liga as fatias gravadas a esta coleta.
+        var runId = DayEvidence.NewRunId();
         var failed = 0;
         var stopped = false;
         var creativesFailed = false;
@@ -98,21 +101,12 @@ public static class MetaSyncCli
                                 metrics,
                                 conversions,
                                 replaceWhenEmpty: true,
+                                Evidence(account, mode, day, metrics.Count, conversions.Count, slice.ControlFor(day), runId),
                                 CancellationToken.None);
                             foreach (var metric in metrics)
                             {
                                 if (metric.AdPlatformId.Length > 0)
                                     adIds.TryAdd(metric.AdPlatformId, 0);
-                            }
-
-                            if (mode == MetaGranularity.Daily)
-                            {
-                                await ledger.MarkStatusAsync(
-                                    account.Id,
-                                    MetaRules.Platform,
-                                    day,
-                                    MetaRules.CompletionStatus(day, DateTime.UtcNow),
-                                    CancellationToken.None);
                             }
 
                             Console.WriteLine($"[Meta] ✓ {day} {Label(mode)}: {metrics.Count} métricas, {conversions.Count} conversões");
@@ -187,6 +181,35 @@ public static class MetaSyncCli
                 : $"[Meta] Concluído com {failed} dia(s) em falha.");
         return 1;
     }
+
+    /// <summary>
+    /// O controle que o <c>Assemble</c> já conferiu, agora gravado: o gasto que a
+    /// conta de anúncio informa contra a soma das linhas de insight, com a mesma
+    /// tolerância que decide se o dia fecha. O estado sai de
+    /// <see cref="DayEvidence.ForWrite"/>, não de uma regra de calendário.
+    /// </summary>
+    private static DayEvidence Evidence(
+        MetaAccount account,
+        MetaGranularity mode,
+        string day,
+        int metrics,
+        int conversions,
+        DayControl? control,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = MetaRules.Platform,
+                Ymd = day,
+                Granularity = Label(mode),
+                SettlesAt = DaySettle.SettleAt(MetaRules.Platform, day, account.TimeZone),
+                RunId = runId,
+                RowsWritten = metrics,
+                ConversionRowsWritten = conversions,
+                Control = control,
+            },
+            DateTime.UtcNow);
 
     private static bool Modes(string value, out IReadOnlyList<MetaGranularity> modes)
     {

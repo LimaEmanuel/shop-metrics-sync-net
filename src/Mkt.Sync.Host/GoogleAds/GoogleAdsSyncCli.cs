@@ -6,6 +6,7 @@ using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.GoogleAds;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 using Mkt.Sync.Persistence.GoogleAds;
@@ -57,6 +58,7 @@ public static class GoogleAdsSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new GoogleAdsDayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         using var client = new GoogleAdsClient(
             http,
@@ -94,22 +96,24 @@ public static class GoogleAdsSyncCli
 
                         foreach (var day in block)
                         {
+                            // O dia que não fecha contra o gasto da conta não é gravado.
+                            if (!slice.ValidatedDays.Contains(day))
+                                throw new GoogleAdsIncompleteException("O dia " + day + " não fechou.");
+
                             var (metrics, conversions) = slice.ForDay(day);
-                            await store.ReplaceAsync(account.Id, day, metrics, conversions, CancellationToken.None);
+                            await store.ReplaceAsync(
+                                account.Id,
+                                day,
+                                Label(mode),
+                                metrics,
+                                conversions,
+                                replaceWhenEmpty: true,
+                                Evidence(account, mode, day, metrics.Count, conversions.Count, slice.ControlFor(day), runId),
+                                CancellationToken.None);
                             foreach (var metric in metrics)
                             {
                                 if (metric.AdPlatformId.Length > 0)
                                     adIds.TryAdd(metric.AdPlatformId, 0);
-                            }
-
-                            if (mode == GoogleAdsGranularity.Daily)
-                            {
-                                await ledger.MarkStatusAsync(
-                                    account.Id,
-                                    GoogleAdsRules.Platform,
-                                    day,
-                                    GoogleAdsRules.CompletionStatus(day, DateTime.UtcNow),
-                                    CancellationToken.None);
                             }
 
                             Console.WriteLine($"[Google Ads] ✓ {day} {Label(mode)}: {metrics.Count} métricas, {conversions.Count} conversões");
@@ -173,6 +177,29 @@ public static class GoogleAdsSyncCli
             : $"[Google Ads] Concluído com {failed} dia(s) em falha.");
         return 1;
     }
+
+    private static DayEvidence Evidence(
+        GoogleAdsAccount account,
+        GoogleAdsGranularity mode,
+        string day,
+        int metrics,
+        int conversions,
+        DayControl? control,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = GoogleAdsRules.Platform,
+                Ymd = day,
+                Granularity = Label(mode),
+                SettlesAt = DaySettle.SettleAt(GoogleAdsRules.Platform, day, account.TimeZone),
+                RunId = runId,
+                RowsWritten = metrics,
+                ConversionRowsWritten = conversions,
+                Control = control,
+            },
+            DateTime.UtcNow);
 
     private static bool Modes(string value, out IReadOnlyList<GoogleAdsGranularity> modes)
     {

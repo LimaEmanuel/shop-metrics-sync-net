@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mkt.Sync.Core.Integrity;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -151,10 +152,16 @@ public static partial class PinterestRules
         return TimeSpan.FromSeconds(backoff);
     }
 
+    /// <summary>Tolerância do fechamento do gasto, em pontos percentuais.</summary>
+    public const decimal SpendTolerancePct = 1m;
+
+    /// <summary>Piso absoluto da tolerância, para o dia de gasto quase zero.</summary>
+    public const decimal SpendToleranceAbs = 0.05m;
+
     public static bool HasSpendGap(decimal accountSpend, decimal metricSpend)
     {
         var diff = Math.Abs(accountSpend - metricSpend);
-        var limit = Math.Max(Math.Abs(accountSpend) * 0.01m, 0.05m);
+        var limit = Math.Max(Math.Abs(accountSpend) * (SpendTolerancePct / 100m), SpendToleranceAbs);
         return diff > limit;
     }
 
@@ -348,6 +355,8 @@ public static partial class PinterestRules
 
         var validated = new HashSet<string>(StringComparer.Ordinal);
         var open = new Dictionary<string, string>(StringComparer.Ordinal);
+        // O controle que a conferência abaixo usa, guardado para a evidência.
+        var control = new Dictionary<string, DayControl>(StringComparer.Ordinal);
         foreach (var day in requested)
         {
             long spend = 0;
@@ -376,6 +385,19 @@ public static partial class PinterestRules
 
             var accountSpend = FromMicro(account.SpendMicro);
             var metricSpend = FromMicro(spend);
+            control[day] = new DayControl
+            {
+                Source = "analytics:ad_account",
+                Currency = currency,
+                StoredSpend = metricSpend,
+                ControlSpend = accountSpend,
+                StoredImpressions = impressions,
+                ControlImpressions = account.Impressions,
+                StoredClicks = clicks,
+                ControlClicks = account.Clicks,
+                TolerancePct = SpendTolerancePct,
+                ToleranceAbs = SpendToleranceAbs,
+            };
             if (HasSpendGap(accountSpend, metricSpend) || impressions != account.Impressions || clicks != account.Clicks)
             {
                 open[day] = day
@@ -479,7 +501,7 @@ public static partial class PinterestRules
                 "{\"adAccountId\":" + JsonSerializer.Serialize(adAccountId) + "}"));
         }
 
-        return new PinterestAssembly(new PinterestSlice(entities, metrics, conversions, validated), open);
+        return new PinterestAssembly(new PinterestSlice(entities, metrics, conversions, validated, control), open);
     }
 
     public static string NormalizeStatus(string? raw)

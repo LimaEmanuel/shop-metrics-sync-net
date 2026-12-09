@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.Ecommerce.Nuvemshop;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 
@@ -54,6 +55,7 @@ public static class NuvemshopSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new EcommerceOrderStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         await using var client = new NuvemshopClient(http, account.ApiBase, account.AccessToken, account.UserAgent);
         using var fetchGate = new SemaphoreSlim(NuvemshopRules.DayConcurrency);
@@ -86,20 +88,8 @@ public static class NuvemshopSyncCli
                             account.TimeZone,
                             account.LookbackMonths,
                             fetched.Orders,
+                            Evidence(account, ymd, fetched.Orders.Count, fetched.Truncated ? "Listagem interrompida no teto de páginas" : null, runId),
                             CancellationToken.None, syncCustomerHistory: false);
-                        if (fetched.Truncated)
-                        {
-                            await ledger.MarkPartialAsync(
-                                account.Id,
-                                "nuvemshop",
-                                ymd,
-                                "Listagem interrompida no teto de páginas",
-                                CancellationToken.None);
-                        }
-                        else
-                        {
-                            await ledger.MarkSucceededAsync(account.Id, "nuvemshop", ymd, DateTime.UtcNow, CancellationToken.None);
-                        }
 
                         Console.WriteLine($"[Nuvemshop] ✓ {ymd}: {saved.Orders}/{fetched.ListedOrders} pedido(s), {saved.Items} item(ns), {fetched.SoldSkus} SKU(s)");
                     }
@@ -157,4 +147,25 @@ public static class NuvemshopSyncCli
             : $"[Nuvemshop] Concluído com {failedDays} dia(s) em falha.");
         return failedDays == 0 ? 0 : 1;
     }
+
+    private static DayEvidence Evidence(
+        NuvemshopAccount account,
+        string ymd,
+        int orders,
+        string? partial,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = "nuvemshop",
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt("nuvemshop", ymd, account.TimeZone),
+                RunId = runId,
+                RowsWritten = orders,
+                DivergenceCode = partial is null ? null : "incomplete_listing",
+                DivergenceReason = partial,
+            },
+            DateTime.UtcNow);
 }

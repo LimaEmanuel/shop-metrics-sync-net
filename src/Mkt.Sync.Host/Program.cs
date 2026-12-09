@@ -9,8 +9,10 @@ using Mkt.Sync.Host.Meta;
 using Mkt.Sync.Host.Nuvemshop;
 using Mkt.Sync.Host.Shopify;
 using Mkt.Sync.Host.AppleAds;
+using Mkt.Sync.Host.MicrosoftAds;
 using Mkt.Sync.Host.AppsFlyer;
 using Mkt.Sync.Host.RtbHouse;
+using Mkt.Sync.Host.OpenAiAds;
 using Mkt.Sync.Host.Pinterest;
 using Mkt.Sync.Host.TikTok;
 using Mkt.Sync.Host.Tray;
@@ -18,6 +20,7 @@ using Mkt.Sync.Host.Uappi;
 using Mkt.Sync.Host.Uoou;
 using Mkt.Sync.Host.Vtex;
 using Mkt.Sync.Persistence;
+using Mkt.Sync.Persistence.Control;
 
 if (args.Length > 0 && args[0].Equals("vtex", StringComparison.OrdinalIgnoreCase))
 {
@@ -85,6 +88,12 @@ if (args.Length > 0 && args[0].Equals("pinterest", StringComparison.OrdinalIgnor
     return;
 }
 
+if (args.Length > 0 && args[0].Equals("openai-ads", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await OpenAiAdsSyncCli.RunAsync(args);
+    return;
+}
+
 if (args.Length > 0 && args[0].Equals("appsflyer", StringComparison.OrdinalIgnoreCase))
 {
     Environment.ExitCode = await AppsFlyerSyncCli.RunAsync(args);
@@ -103,6 +112,12 @@ if (args.Length > 0 && args[0].Equals("apple-ads", StringComparison.OrdinalIgnor
     return;
 }
 
+if (args.Length > 0 && args[0].Equals("microsoft-ads", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await MicrosoftAdsSyncCli.RunAsync(args);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 var env = DashboardEnvironment.LoadFrom(builder.Environment.ContentRootPath);
@@ -110,6 +125,9 @@ builder.Services.AddSingleton(new SyncDatabase(env.GetValueOrDefault("DATABASE_U
 builder.Services.AddSingleton(new TokenProtector(env.GetValueOrDefault("ENCRYPTION_KEY")));
 builder.Services.AddSingleton<AccountConnectionReader>();
 builder.Services.AddHttpClient<AccountConnectionProbe>(client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddSingleton<SyncControlStore>();
+builder.Services.AddSingleton<SyncControlReader>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncControlReader>());
 builder.Services.AddHostedService<DispatcherWorker>();
 
 var app = builder.Build();

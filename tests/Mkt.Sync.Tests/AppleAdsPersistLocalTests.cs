@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.AppleAds;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.AppleAds;
@@ -10,6 +11,7 @@ namespace Mkt.Sync.Tests;
 /// Grava o mesmo dia duas vezes no MySQL local. A conta de teste é removida no fim.
 /// Nenhuma API é chamada e as contas reais não entram.
 /// </summary>
+[Collection("persist-local")]
 public class AppleAdsPersistLocalTests
 {
     private const string AccountId = "mkt-sync-test-apple";
@@ -29,25 +31,42 @@ public class AppleAdsPersistLocalTests
             var store = new AppleAdsDayStore(new SyncDatabase(databaseUrl));
             var ledger = new SyncLedgerStore(new SyncDatabase(databaseUrl));
             await store.UpsertEntitiesAsync(AccountId, [Campaign("Nova")], CancellationToken.None);
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "456")], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "456")], true, Evidence("daily"), CancellationToken.None);
             await InsertStaleConversionAsync(connectionString);
             Assert.Equal((2, 1, 0), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "456")], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga"), Metric("Outra", "456")], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((2, 0, 0), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((1, 0, 0), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [], false, CancellationToken.None);
+            // O dia é antigo, fecha e a evidência diz isso.
+            Assert.Equal("closed", await TextAsync(connectionString, "SELECT state FROM sync_day_evidence WHERE account_id = @a AND date = @d AND granularity = 'daily'"));
+            Assert.Equal("complete", await TextAsync(connectionString, "SELECT status FROM sync_ledger WHERE account_id = @a AND platform = 'apple_ads' AND date = @d"));
+            // Toda linha gravada carrega o carimbo da coleta.
+            Assert.Equal(0, await ScalarAsync(connectionString, "SELECT COUNT(*) FROM ad_metrics WHERE account_id = @a AND date = @d AND created_at IS NULL"));
+            // E nenhuma fatia de métrica existe sem evidência.
+            Assert.Equal(0, await ScalarAsync(
+                connectionString,
+                """
+                SELECT COUNT(*) FROM (SELECT DISTINCT account_id, platform, date, granularity FROM ad_metrics WHERE account_id = @a) m
+                LEFT JOIN sync_day_evidence e USING (account_id, platform, date, granularity)
+                WHERE e.id IS NULL
+                """));
+            // A evidência de outro recorte não passa pelo caminho de escrita.
+            await Assert.ThrowsAsync<ArgumentException>(() => store.ReplaceAsync(
+                AccountId, Day, "daily", [Metric("Antiga")], true, Evidence("hourly"), CancellationToken.None));
+
+            await store.ReplaceAsync(AccountId, Day, "daily", [], false, Evidence("daily"), CancellationToken.None);
             Assert.Equal((1, 0, 0), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, "daily", [], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((0, 0, 0), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], true, CancellationToken.None);
-            await store.ReplaceAsync(AccountId, Day, "hourly", [Hourly(3), Hourly(4)], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("Antiga")], true, Evidence("daily"), CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "hourly", [Hourly(3), Hourly(4)], true, Evidence("hourly"), CancellationToken.None);
             Assert.Equal((1, 0, 2), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, "hourly", [], true, CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "hourly", [], true, Evidence("hourly"), CancellationToken.None);
             Assert.Equal((1, 0, 0), await CountsAsync(connectionString));
 
             await ledger.MarkStatusAsync(AccountId, AppleAdsRules.Platform, Day, "complete", CancellationToken.None);
@@ -72,6 +91,19 @@ public class AppleAdsPersistLocalTests
             await CleanAsync(connectionString);
         }
     }
+
+    private static DayEvidence Evidence(string granularity)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = AccountId,
+                Platform = AppleAdsRules.Platform,
+                Ymd = Day,
+                Granularity = granularity,
+                SettlesAt = DaySettle.SettleAt(AppleAdsRules.Platform, Day, "America/Sao_Paulo"),
+                RunId = DayEvidence.NewRunId(),
+            },
+            DateTime.UtcNow);
 
     private static AppleAdsEntity Campaign(string name)
         => new("campaign", "123", name, "active");
@@ -184,6 +216,7 @@ public class AppleAdsPersistLocalTests
             "DELETE FROM ad_conversion_metrics WHERE account_id = @a",
             "DELETE FROM ad_entities WHERE account_id = @a",
             "DELETE FROM sync_ledger WHERE account_id = @a",
+            "DELETE FROM sync_day_evidence WHERE account_id = @a",
             "DELETE FROM accounts WHERE id = @a",
         })
         {

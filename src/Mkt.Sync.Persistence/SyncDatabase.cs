@@ -87,6 +87,7 @@ public sealed class SyncDatabase
     {
         await using (var names = new MySqlCommand("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci", connection))
             await names.ExecuteNonQueryAsync(cancellationToken);
+
         if (!readOnly)
             return;
 

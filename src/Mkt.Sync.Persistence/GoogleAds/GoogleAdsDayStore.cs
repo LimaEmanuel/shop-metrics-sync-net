@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Mkt.Sync.Core.GoogleAds;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.GoogleAds;
@@ -9,49 +11,71 @@ namespace Mkt.Sync.Persistence.GoogleAds;
 public sealed class GoogleAdsDayStore
 {
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public GoogleAdsDayStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
     }
 
+    /// <summary>A evidência tem de ser a deste dia; trocá-la gravaria um dia sob o estado de outro.</summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string day, string granularity)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != GoogleAdsRules.Platform
+            || evidence.Ymd != day
+            || evidence.Granularity != granularity)
+        {
+            throw new ArgumentException("A evidência não é deste dia.", nameof(evidence));
+        }
+    }
+
+    /// <summary>
+    /// Troca a granularidade do dia inteira. Os dois deletes são incondicionais:
+    /// quando eram condicionais, um dia cuja consulta de conversões voltava vazia
+    /// guardava as conversões da coleta anterior ao lado das métricas da nova, e
+    /// commitava como sucesso. Dia validado sem linha também apaga, para um gasto
+    /// que zerou não permanecer.
+    /// </summary>
     public async Task ReplaceAsync(
         string accountId,
         string day,
+        string granularity,
         IReadOnlyList<GoogleAdsMetric> metrics,
         IReadOnlyList<GoogleAdsConversion> conversions,
+        bool replaceWhenEmpty,
+        DayEvidence evidence,
         CancellationToken cancellationToken)
     {
-        if (metrics.Count == 0 && conversions.Count == 0)
+        RequireMatch(evidence, accountId, day, granularity);
+        if (!replaceWhenEmpty && metrics.Count == 0 && conversions.Count == 0)
             return;
 
-        var granularity = metrics.Count > 0 ? metrics[0].Granularity : conversions[0].Granularity;
         await Sql.RetryAsync(async () =>
         {
             await using var connection = await _database.OpenWriteAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await Sql.ExecAsync(
+                connection,
+                transaction,
+                "DELETE FROM ad_metrics WHERE account_id = @p0 AND platform = @p1 AND date = @p2 AND granularity = @p3",
+                [accountId, GoogleAdsRules.Platform, day, granularity],
+                cancellationToken);
+            await Sql.ExecAsync(
+                connection,
+                transaction,
+                "DELETE FROM ad_conversion_metrics WHERE account_id = @p0 AND platform = @p1 AND date = @p2 AND granularity = @p3",
+                [accountId, GoogleAdsRules.Platform, day, granularity],
+                cancellationToken);
             if (metrics.Count > 0)
-            {
-                await Sql.ExecAsync(
-                    connection,
-                    transaction,
-                    "DELETE FROM ad_metrics WHERE account_id = @p0 AND platform = @p1 AND date = @p2 AND granularity = @p3",
-                    [accountId, GoogleAdsRules.Platform, day, granularity],
-                    cancellationToken);
-                await InsertMetricsAsync(connection, transaction, accountId, metrics, cancellationToken);
-            }
-
+                await InsertMetricsAsync(connection, transaction, accountId, metrics, evidence.WrittenAt, cancellationToken);
             if (conversions.Count > 0)
-            {
-                await Sql.ExecAsync(
-                    connection,
-                    transaction,
-                    "DELETE FROM ad_conversion_metrics WHERE account_id = @p0 AND platform = @p1 AND date = @p2 AND granularity = @p3",
-                    [accountId, GoogleAdsRules.Platform, day, granularity],
-                    cancellationToken);
-                await InsertConversionsAsync(connection, transaction, accountId, conversions, cancellationToken);
-            }
-
+                await InsertConversionsAsync(connection, transaction, accountId, conversions, evidence.WrittenAt, cancellationToken);
+            await _evidence.UpsertInTransactionAsync(connection, transaction, evidence, cancellationToken);
+            await _ledger.ProjectInTransactionAsync(connection, transaction, evidence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }, cancellationToken);
     }
@@ -213,9 +237,10 @@ public sealed class GoogleAdsDayStore
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<GoogleAdsMetric> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 40;
+        const int width = 41;
         for (var offset = 0; offset < rows.Count; offset += GoogleAdsRules.InsertChunk)
         {
             var count = Math.Min(GoogleAdsRules.InsertChunk, rows.Count - offset);
@@ -265,6 +290,8 @@ public sealed class GoogleAdsDayStore
                 args.Add(GoogleAdsRules.Currency);
                 args.Add(0L);
                 args.Add(0L);
+                // Mesmo instante do `written_at` da evidência.
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -278,7 +305,7 @@ public sealed class GoogleAdsDayStore
                    ad_platform_id, ad_name, impressions, reach, frequency, clicks, link_clicks,
                    spend, conversions, conversion_value, engagements, shares, comments, likes, saves,
                    video_views, video_p25, video_p50, video_p75, video_p100,
-                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay)
+                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),
@@ -292,9 +319,10 @@ public sealed class GoogleAdsDayStore
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<GoogleAdsConversion> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 15;
+        const int width = 16;
         for (var offset = 0; offset < rows.Count; offset += GoogleAdsRules.InsertChunk)
         {
             var count = Math.Min(GoogleAdsRules.InsertChunk, rows.Count - offset);
@@ -319,6 +347,8 @@ public sealed class GoogleAdsDayStore
                 args.Add(Sql.Money(row.Conversions));
                 args.Add(Sql.Money(row.ConversionValue));
                 args.Add(Sql.Money(row.CostPerConversion));
+                // Mesmo instante do `written_at` da evidência.
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -330,7 +360,7 @@ public sealed class GoogleAdsDayStore
                   (id, account_id, platform, granularity, date, hour,
                    campaign_platform_id, adgroup_platform_id, ad_platform_id,
                    conversion_action, conversion_source, conversion_category,
-                   conversions, conversion_value, cost_per_conversion)
+                   conversions, conversion_value, cost_per_conversion, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),

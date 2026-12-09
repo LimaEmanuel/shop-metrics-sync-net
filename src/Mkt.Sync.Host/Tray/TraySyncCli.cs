@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.Ecommerce.Tray;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 
@@ -57,6 +58,7 @@ public static class TraySyncCli
 
         var store = new EcommerceOrderStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 32);
         await using var client = new TrayClient(
             http,
@@ -89,16 +91,13 @@ public static class TraySyncCli
                     try
                     {
                         var partial = PartialMessage(fetched);
+                        var evidence = Evidence(account, ymd, fetched.Orders.Count, partial, runId);
+                        // A evidência e o ledger saem na mesma transação do pedido.
                         var saved = partial is null
                             ? await store.PersistAsync(
-                                account.Id, "tray", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, bounds.From, bounds.To, syncCustomerHistory: false)
+                                account.Id, "tray", account.TimeZone, account.LookbackMonths, fetched.Orders, evidence, CancellationToken.None, bounds.From, bounds.To, syncCustomerHistory: false)
                             : await store.PersistAsync(
-                                account.Id, "tray", account.TimeZone, account.LookbackMonths, fetched.Orders, CancellationToken.None, syncCustomerHistory: false);
-                        if (partial is null)
-                            await ledger.MarkSucceededAsync(account.Id, "tray", ymd, DateTime.UtcNow, CancellationToken.None);
-                        else
-                            await ledger.MarkPartialAsync(account.Id, "tray", ymd, partial, CancellationToken.None);
-
+                                account.Id, "tray", account.TimeZone, account.LookbackMonths, fetched.Orders, evidence, CancellationToken.None, syncCustomerHistory: false);
                         Console.WriteLine($"[Tray] ✓ {ymd}: {saved.Orders}/{fetched.ListedOrders} pedido(s), {saved.Items} item(ns), {fetched.SoldSkus} SKU(s)");
                     }
                     finally
@@ -177,4 +176,25 @@ public static class TraySyncCli
         => message.Contains("access_token", StringComparison.OrdinalIgnoreCase)
             ? "Falha ao consultar a Tray."
             : message;
+
+    private static DayEvidence Evidence(
+        TrayAccount account,
+        string ymd,
+        int orders,
+        string? partial,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = "tray",
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt("tray", ymd, account.TimeZone),
+                RunId = runId,
+                RowsWritten = orders,
+                DivergenceCode = partial is null ? null : "incomplete_listing",
+                DivergenceReason = partial,
+            },
+            DateTime.UtcNow);
 }

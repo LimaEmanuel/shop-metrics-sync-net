@@ -11,6 +11,7 @@ public static class ConnectionPlatforms
     public const string OpenAiAds = "openai_ads";
     public const string RtbHouse = "rtb_house";
     public const string AppleAds = "apple_ads";
+    public const string AppsFlyer = "appsflyer";
     public const string Vtex = "vtex";
     public const string Shopify = "shopify";
     public const string Nuvemshop = "nuvemshop";
@@ -29,6 +30,7 @@ public static class ConnectionPlatforms
         OpenAiAds,
         RtbHouse,
         AppleAds,
+        AppsFlyer,
         Vtex,
         Shopify,
         Nuvemshop,

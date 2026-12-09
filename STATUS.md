@@ -1,8 +1,8 @@
-# Mkt.Sync — status em 7 dez 2026
+# Mkt.Sync — status em 8 dez 2026
 
 Handoff para continuar o motor de sync em .NET. O plano de fundo continua em `~/.cursor/plans/sync_engine_em_.net_1f8375ac.plan.md`.
 
-Parada neste dia: as lojas já foram conferidas num dia real. GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest e AppsFlyer estão escritos e cobertos por teste. `dotnet test` passou com 234 testes e não chamou essas APIs. Nenhum desses dias reais foi conferido. A próxima coleta não começa antes disso. A primeira passagem de cada anúncio é um dia fechado, só diário. A da AppsFlyer usa `--metrics-only`. Microsoft continua de fora. Sem fila e sem mudança no Next.
+Parada em 8 dez: a chave de posse existe e está em `next`. As lojas já foram conferidas num dia real. GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest, AppsFlyer, Microsoft Ads e OpenAI Ads estão escritos e cobertos por teste. `dotnet test` passou com 291 testes e não chamou essas APIs. Nenhum desses dias reais foi conferido. A primeira passagem de cada anúncio é um dia fechado, só diário. A da AppsFlyer usa `--metrics-only`. Sem fila e sem mudança no Next.
 
 ## Decisão
 
@@ -18,7 +18,9 @@ O motor de ingestão sai do Next.js e vira uma aplicação .NET, testada sozinha
 - **Apple Ads:** a coleta diária e a horária estão escritas. `dotnet test` passou com 209 testes em 7 dez 2026 e não chamou a Platform API. O JWT fica em memória. O coletor fica em 20 req/min, abaixo das 60/min do Next. A primeira passagem é um dia fechado, só `--granularity daily`. O dia só substitui o banco quando a paginação e o relatório sem granularidade fecham com o detalhe.
 - **Pinterest Ads:** a coleta diária e a horária estão escritas. O access token não é renovado. O coletor fica em 4 req/s e 200/min, abaixo dos 300/min de `ads_analytics` que o Next também usa. A primeira passagem é um dia fechado, só `--granularity daily`. O dia só substitui o banco quando o gasto em microunidades, as impressões e os cliques das campanhas fecham com o total da conta.
 - **AppsFlyer:** a coleta diária está escrita. Não há horário. `dotnet test` passou com 234 testes em 7 dez 2026 e não chamou a hq1. O token V2 não é gravado de volta. O coletor fica em 10 req/min, abaixo das 30/min do Next. A primeira passagem é um dia fechado, com `--metrics-only`, para não gastar a cota de raw. O dia só substitui as métricas quando o detalhe fecha com o controle de `install_time`. As compras só são trocadas quando os três relatórios de hoje ou ontem voltam abaixo de 1 milhão de linhas.
-- **Depois:** conferir GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest e AppsFlyer num dia real, e só então as outras redes. O agendamento (fila, planner, dispatcher) entra quando a coleta estiver conferida. Aí o Next vira proxy e o cutover é um flip único.
+- **Microsoft Ads:** a coleta diária e a horária estão escritas. `dotnet test` passou com 246 testes em 7 dez 2026 e não chamou a Reporting API. O access token fica em memória e não é gravado de volta. O coletor fica em 1 req/s e 40/min, abaixo das 60/min do Next, com dois relatórios em geração. A primeira passagem é um dia fechado, só `--granularity daily`. O dia só substitui o banco quando o summary da campanha fecha com a soma das campanhas.
+- **OpenAI Ads:** a coleta diária e a horária estão escritas. `dotnet test` passou com 257 testes em 7 dez 2026 e não chamou a Advertiser API. A API key não é gravada de volta. O coletor fica em 4 req/s e 240/min, abaixo dos 300/min do Next e dos 600/min por endpoint. A primeira passagem é um dia fechado, só `--granularity daily`. O dia só substitui o banco quando o detalhe de anúncio, somado à campanha, fecha com o insight da conta.
+- **Depois:** conferir GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest, AppsFlyer, Microsoft Ads e OpenAI Ads num dia real. O agendamento (fila, planner, dispatcher) entra quando a coleta estiver conferida. Aí o Next vira proxy e o cutover é um flip único.
 
 Não criar repositório git próprio ainda. Não alterar rotas, crons ou `src/lib/sync/` do Next nesta fase.
 
@@ -43,9 +45,9 @@ O host lê `ENCRYPTION_KEY` do `.env` e do `.env.local` do dashboard. `DATABASE_
 
 O MySQL local sobe com `docker compose up -d` em `mkt-sync/` (imagem `mysql:8.4`, porta `127.0.0.1:3307`, banco `mkt_sync`). Não há script neste projeto que abra o MySQL de produção.
 
-A sonda e o health continuam em sessão `READ ONLY`. A coleta VTEX, a Shopify, a Uappi, a Uoou, a Nuvemshop, a Tray, a GA4, a do Google Ads, a do Meta, a do TikTok, a da RTB House, a da Apple Ads, a do Pinterest e a da AppsFlyer gravam no mesmo MySQL local, por uma sessão de escrita que também recusa host que não seja loopback. O Next.js não usa esse banco.
+A sonda e o health continuam em sessão `READ ONLY`. A coleta VTEX, a Shopify, a Uappi, a Uoou, a Nuvemshop, a Tray, a GA4, a do Google Ads, a do Meta, a do TikTok, a da RTB House, a da Apple Ads, a do Pinterest, a da AppsFlyer, a da Microsoft Ads e a do OpenAI Ads gravam no mesmo MySQL local, por uma sessão de escrita que também recusa host que não seja loopback. O Next.js não usa esse banco.
 
-Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa. A coleta da Tray não chama `GET /auth`: renovar rotaciona o refresh token que o Next ainda usa. Uappi revoga o JWT anterior. A Uoou não rotaciona o token, mas o teto de 3 req/s e 180 req/min é do token e é compartilhado com o sync do Next. A Nuvemshop também não rotaciona o token, mas o balde de 40 requisições, com recarga de 2/s, é da loja e é compartilhado com o sync do Next. O teto da Tray é 180 req/min e 10 mil req/dia por loja; o coletor para em 150/min. A GA4 renova o access token do Google em memória e não grava: isso não gira o refresh token. A cota da propriedade (10 requisições simultâneas e os tokens da Data API) é a mesma que o sync do Next usa; o coletor deixa 2 vagas. O Google Ads também renova o access token em memória. Cada searchStream conta 1 das 15 mil operações/dia do developer token, as mesmas da produção; o coletor para em 2.000. O Meta não renova o token: o access token de `meta_connections` é o mesmo que o sync do Next usa, e o header `X-Business-Use-Case-Usage` é cota de tempo de processamento por app e negócio, compartilhada. O coletor espera o tempo anunciado em vez de insistir. O TikTok também não renova: o access token de `tiktok_connections` é o mesmo do Next. `40100` e `40016` esperam 5 minutos; `40133` espera 1 minuto. Três bloqueios de 5 minutos seguidos param o run. A RTB House não renova: a senha de `rtb_house_connections` é a mesma do Next, lida e não gravada de volta. Não há QPS publicado; `429` traz `X-Resource-Usage` e o coletor espera a janela anunciada. Três `429` seguidos param o run. A AppsFlyer não renova o token: o API token V2 de `appsflyer_connections` é o mesmo do Next, lido e não gravado de volta. O raw de in-app divide a cota diária com o sync do Next; o coletor fica em 10 req/min e não repete a mensagem de limite diário. O banco local não protege contra isso.
+Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa. A coleta da Tray não chama `GET /auth`: renovar rotaciona o refresh token que o Next ainda usa. Uappi revoga o JWT anterior. A Uoou não rotaciona o token, mas o teto de 3 req/s e 180 req/min é do token e é compartilhado com o sync do Next. A Nuvemshop também não rotaciona o token, mas o balde de 40 requisições, com recarga de 2/s, é da loja e é compartilhado com o sync do Next. O teto da Tray é 180 req/min e 10 mil req/dia por loja; o coletor para em 150/min. A GA4 renova o access token do Google em memória e não grava: isso não gira o refresh token. A cota da propriedade (10 requisições simultâneas e os tokens da Data API) é a mesma que o sync do Next usa; o coletor deixa 2 vagas. O Google Ads também renova o access token em memória. Cada searchStream conta 1 das 15 mil operações/dia do developer token, as mesmas da produção; o coletor para em 2.000. O Meta não renova o token: o access token de `meta_connections` é o mesmo que o sync do Next usa, e o header `X-Business-Use-Case-Usage` é cota de tempo de processamento por app e negócio, compartilhada. O coletor espera o tempo anunciado em vez de insistir. O TikTok também não renova: o access token de `tiktok_connections` é o mesmo do Next. `40100` e `40016` esperam 5 minutos; `40133` espera 1 minuto. Três bloqueios de 5 minutos seguidos param o run. A RTB House não renova: a senha de `rtb_house_connections` é a mesma do Next, lida e não gravada de volta. Não há QPS publicado; `429` traz `X-Resource-Usage` e o coletor espera a janela anunciada. Três `429` seguidos param o run. A AppsFlyer não renova o token: o API token V2 de `appsflyer_connections` é o mesmo do Next, lido e não gravado de volta. O raw de in-app divide a cota diária com o sync do Next; o coletor fica em 10 req/min e não repete a mensagem de limite diário. A OpenAI Ads não renova a key: a API key de `openai_connections` é a mesma do Next, lida e não gravada de volta. A cota de 600 req/min por endpoint é a mesma da produção; o coletor fica em 4 req/s e 240/min. O banco local não protege contra isso.
 
 ## O que já funciona
 
@@ -53,10 +55,10 @@ Chamar a API de verdade a partir daqui ainda mexe no token que a produção usa.
 
 | Projeto | Papel |
 |---|---|
-| `src/Mkt.Sync.Host` | API + `Hosting/DispatcherWorker`, mais os CLIs de loja, o `ga4`, o `google-ads`, o `meta`, o `tiktok`, o `rtb-house`, o `apple-ads`, o `pinterest` e o `appsflyer` |
-| `src/Mkt.Sync.Core` | Crypto, contratos de conexão, dia no fuso, classificação de cliente e regras VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest e AppsFlyer. Fila, planner e dispatcher ainda não existem |
-| `src/Mkt.Sync.Persistence` | MySQL (MySqlConnector 3.0). Leitura de contas e a gravação local dos pedidos, do dia GA4, do dia Google Ads, do dia Meta, do dia TikTok, do dia RTB House, do dia Apple Ads, do dia Pinterest e do dia AppsFlyer, com a plataforma no `INSERT` |
-| `src/Mkt.Sync.Adapters` | Sondas por plataforma, a coleta OMS/catálogo da VTEX, a Admin GraphQL da Shopify, a REST v2 da Uappi, a REST v1 da Uoou, a REST v1 da Nuvemshop, a web_api da Tray, a Data API do GA4, o searchStream do Google Ads, a Graph v25 do Meta, o relatório síncrono v1.3 do TikTok, a Panel API v5 da RTB House, a Platform API da Apple Ads, a Analytics v5 do Pinterest e a Master API v4 da AppsFlyer |
+| `src/Mkt.Sync.Host` | API + `Hosting/DispatcherWorker`, mais os CLIs de loja, o `ga4`, o `google-ads`, o `meta`, o `tiktok`, o `rtb-house`, o `apple-ads`, o `pinterest`, o `appsflyer`, o `microsoft-ads` e o `openai-ads` |
+| `src/Mkt.Sync.Core` | Crypto, contratos de conexão, dia no fuso, classificação de cliente e regras VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest, AppsFlyer, Microsoft Ads e OpenAI Ads. Fila, planner e dispatcher ainda não existem; o plano está em `AGENDAMENTO.md` |
+| `src/Mkt.Sync.Persistence` | MySQL (MySqlConnector 3.0). Leitura de contas e a gravação local dos pedidos, do dia GA4, do dia Google Ads, do dia Meta, do dia TikTok, do dia RTB House, do dia Apple Ads, do dia Pinterest, do dia AppsFlyer, do dia Microsoft Ads e do dia OpenAI Ads, com a plataforma no `INSERT` |
+| `src/Mkt.Sync.Adapters` | Sondas por plataforma, a coleta OMS/catálogo da VTEX, a Admin GraphQL da Shopify, a REST v2 da Uappi, a REST v1 da Uoou, a REST v1 da Nuvemshop, a web_api da Tray, a Data API do GA4, o searchStream do Google Ads, a Graph v25 do Meta, o relatório síncrono v1.3 do TikTok, a Panel API v5 da RTB House, a Platform API da Apple Ads, a Analytics v5 do Pinterest, a Master API v4 da AppsFlyer, o Reporting SOAP da Microsoft Ads e a Advertiser API do OpenAI Ads |
 | `tests/Mkt.Sync.Tests` | xUnit |
 
 ### 2. Decrypt e banco
@@ -80,7 +82,9 @@ Contrato para o front usar depois, sem trazer métricas, pedidos ou listas de co
 
 Cada item: `accountId`, `accountName`, `accountStatus`, `platform`, `target`, `state` (`up` ou `down`), `statusCode`, `message`.
 
-Plataformas, no mesmo id do `src/lib/sync/types.ts`: `ga4`, `google_ads`, `meta`, `tiktok`, `pinterest`, `microsoft_ads`, `openai_ads`, `rtb_house`, `apple_ads`, `vtex`, `shopify`, `nuvemshop`, `uappi`, `tray`, `uoou`.
+Plataformas, no mesmo id do `src/lib/sync/types.ts`: `ga4`, `google_ads`, `meta`, `tiktok`, `pinterest`, `microsoft_ads`, `openai_ads`, `rtb_house`, `apple_ads`, `appsflyer`, `vtex`, `shopify`, `nuvemshop`, `uappi`, `tray`, `uoou`.
+
+A AppsFlyer entra quando `accounts.appsflyer_connection_id` está preenchido. Cada app de `account_appsflyer_apps` vira uma sonda, e os apps da mesma conexão compartilham um único `GET https://hq1.appsflyer.com/api/mng/apps`. O token vai no `Authorization: Bearer` e não volta na resposta. Sem app ligado, a sonda fica `down` e não chama a API. Token recusado (401 ou 403) ou lista vazia também fica `down`. App ligado que não aparece na lista fica `down`; os outros apps da mesma lista continuam `up`.
 
 Contas Meta extras em `account_meta_ad_accounts` entram como outra sonda `meta`, com outro `target`.
 
@@ -561,15 +565,213 @@ node mkt-sync/scripts/diff-appsflyer-day.mjs --account ID --date YYYY-MM-DD
 
 `AppsFlyerPersistLocalTests` grava o mesmo dia duas vezes, encolhe o dia, apaga o dia validado vazio sem apagar o outro, marca `error` no ledger sem apagar a métrica, liga o pedido pelo id externo e deixa solto o número que aparece em dois pedidos. A conta de teste é removida no fim. Nenhum teste chama `hq1.appsflyer.com`. O MySQL local não tinha as tabelas; a migration de 27 nov foi aplicada nele, e a coluna `appsflyer_channel_rules` entrou sem o UPDATE de canal da Lojas Torra.
 
+## 19. Microsoft Ads — coleta escrita, ainda sem dia real
+
+Disparo manual, sem fila. O padrão é só o diário. O horário entra com `--granularity hourly` ou `both`. No `both`, o diário termina antes.
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- microsoft-ads --account ID --from YYYY-MM-DD --to YYYY-MM-DD [--granularity daily|hourly|both]
+```
+
+Cobre o que `src/lib/sync/adapters/microsoft-ads.ts` grava. O diário pede campanha, grupo, anúncio e metas (`GoalsAndFunnels`), mais um `CampaignPerformanceReport` com `Aggregation=Summary`. O `ReportTimeZone` do diário fica nulo, como no Next, para o dia bater com o que já está em produção. O horário pede só a campanha com `Aggregation=Hourly` e o summary no mesmo fuso. O fuso IANA da conta vira o enum da API; fora do mapa, `Brasilia`. Grupo, anúncio e metas não entram no horário. O bloco diário é de até 7 dias. O horário é um dia. Se o bloco não fecha, cai para um dia.
+
+O relatório é SOAP v13: submit, poll a cada 5 segundos (no máximo 60) e download do ZIP. URL vazia é relatório sem linhas. `&amp;` na URL é decodificado antes do GET. Dois blocos podem estar em busca. Dentro do bloco, no máximo dois relatórios em geração. A escrita é uma por vez. Rajada 2, 1 req/s e 40/min. O fator não passa de 1. HTTP 429 e SOAP `117` esperam e repetem a mesma chamada; três seguidos param o run. `401` renova o access token uma vez, em memória. O segundo, ou falha de developer token, para na hora. `5xx` tenta no máximo quatro vezes. `Status=Error` ou poll esgotado não grava. Ctrl-C usa o `SyncCli`: o dia que já fechou termina de gravar.
+
+O dia só substitui `ad_metrics` e `ad_conversion_metrics` (`platform = 'microsoft_ads'`) quando o summary e a soma das campanhas batem em gasto, impressões e cliques: diferença de gasto até `max(1% do summary, R$ 0,05)` e 1% nas contagens. Hora ou data ilegível, com linha no relatório, deixa o dia como estava. Meta com `AllConversions` zero não entra. A ação é o nome do Goal, senão o GoalId. Dia validado com zero apaga só aquela granularidade. O horário não apaga o diário e não escreve ledger. O ledger `microsoft_ads` só no diário: dois dias atrás ou mais, no fuso da conta, fica `complete`; hoje e ontem ficam `partial`. Falha grava `error` e não apaga a métrica.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-microsoft-ads-day.mjs`. O processo C# não abre o banco online. Ainda não rodou: a cota é a mesma da produção. Primeiro um dia fechado, só `--granularity daily`, de uma conta pequena:
+
+```bash
+node mkt-sync/scripts/diff-microsoft-ads-day.mjs --account ID --date YYYY-MM-DD
+```
+
+`MicrosoftAdsPersistLocalTests` grava o mesmo dia duas vezes, encolhe o dia, apaga o dia validado vazio sem apagar a outra granularidade, grava o pai do grupo e marca `error` no ledger sem apagar a métrica. A conta de teste é removida no fim. Nenhum teste chama `bingads.microsoft.com`.
+
+## 20. OpenAI Ads — coleta escrita, ainda sem dia real
+
+Disparo manual, sem fila. O padrão é só o diário. O horário entra com `--granularity hourly` ou `both`. No `both`, o diário termina antes.
+
+```bash
+dotnet run --project mkt-sync/src/Mkt.Sync.Host -- openai-ads --account ID --from YYYY-MM-DD --to YYYY-MM-DD [--granularity daily|hourly|both]
+```
+
+Cobre o que `src/lib/sync/adapters/openai-ads.ts` grava em campanha, com o dia fechado contra outro request. O `accountSpend` de lá é a soma das mesmas linhas. Aqui o controle é `GET /ad_account/insights` com `aggregation_level=ad_account`, na mesma granularidade e no mesmo `date_range`. O detalhe pede `aggregation_level=ad` e rola para a campanha. O diário anda em blocos de até 7 dias. O horário é um dia. Se o bloco não parseia, cai para um dia.
+
+Uma loja, uma ad account. A key de `openai_connections.api_key` é lida e não é gravada de volta. `GET /ad_account` tem de devolver o mesmo id de `accounts.openai_ad_account_id`. Moeda da conexão; se vier vazia, `currency_code` da conta na API. Ausente ou inválida encerra sem gravar. Não há default `USD`.
+
+O gasto é o `spend`. No diário, a venda é `order_created_attributed_sales` (com queda para os campos legados). Impressões e cliques batem exatamente com a conta. Gasto e vendas fecham até `max(1% do controle, 0,05)`. `link_clicks` recebe os cliques. Hora do diário: `-1`. Entidades de campanha, grupo e anúncio só das que aparecem na janela. `deleted` vira `removed`. A conversão sai de `POST /conversions/insights`, no diário, evento `order_created` (também `purchase` e `conversion`), fonte `openai_ads`, categoria `primary`. Valor zerado de compra entra da venda do insight. `403` e `404` nesse endpoint deixam a conversão de fora e o dia de entrega ainda fecha. `400` com `entity_ids` tenta uma vez sem ids; o segundo `400` também deixa a conversão de fora.
+
+Dia que não fecha é buscado de novo, sozinho. Se continuar aberto, o ledger diário fica `error` e as métricas permanecem. Os outros dias do bloco, se fecharam, são gravados. Dia validado com zero apaga só aquela granularidade. A outra fica. Cursor com `has_more` e sem `last_id` não grava. O ledger `openai_ads` só no diário: dois dias atrás ou mais, no fuso da conexão (senão o da conta), fica `complete`; hoje e ontem ficam `partial`. O nome da campanha é alinhado uma vez, no fim. Criativo fica de fora. Não cria `sync_jobs`.
+
+O ritmo local é rajada 4, 4 req/s e 240/min. O fator não passa de 1. Dois blocos podem estar em busca. Detalhe e controle saem juntos. As páginas do cursor continuam em série. As três listas saem juntas, uma vez, antes da primeira escrita. A escrita é uma por vez. `429` espera o `Retry-After` mais 15 segundos. O terceiro `429` seguido para o run. `401` para na hora. `403` em insight ou conta para na hora. Outro `400` de insight não repete. `5xx` tenta no máximo quatro vezes. Ctrl-C usa o `SyncCli`: o dia que já fechou termina de gravar.
+
+### Horário
+
+A API rejeita `order_created_attributed_sales` no hourly. O horário pede só entrega. A soma das horas fecha com o controle `ad_account` horário. Hora ilegível, ou hora ausente tratada como zero, derruba o dia. Hora explícita zero permanece. Não há queda para o diário. Conversão fica no diário. A troca filtra `granularity = 'hourly'`. O horário não escreve ledger.
+
+`dotnet test` passou com 257 testes em 7 dez 2026 e não chamou `api.ads.openai.com`.
+
+Conferência só de leitura contra a produção, em `mkt-sync/scripts/diff-openai-ads-day.mjs`. O processo C# não abre o banco online. Ainda não rodou: a cota é a mesma da produção. Primeiro um dia fechado, só `--granularity daily`, de uma conta pequena:
+
+```bash
+node mkt-sync/scripts/diff-openai-ads-day.mjs --account ID --date YYYY-MM-DD
+```
+
+`OpenAiAdsPersistLocalTests` grava o mesmo dia duas vezes, encolhe o dia, apaga o dia validado vazio sem apagar a outra granularidade e marca `error` no ledger sem apagar a métrica. A conta de teste é removida no fim. Nenhum teste chama `api.ads.openai.com`.
+
+## A chave de posse — 8 dez 2026
+
+Produção continua inteira no Next. Quem é o dono da coleta passou a morar numa
+linha só, `sync_control` (`owner` = `next` | `worker`), lida pelos dois motores.
+Virar é um UPDATE; voltar é o mesmo UPDATE ao contrário. Nenhum deploy nos dois
+sentidos, e a rede de segurança de hoje continua: se o worker cair, o lock
+`dispatcher` vence em ≤60 s e o pump da Vercel reassume sozinho.
+
+| `owner` | Pump do Next | Dispatcher do worker |
+|---|---|---|
+| `next` | despacha (dono) | ocioso |
+| `worker` | só assume se o lock `dispatcher` estiver vencido | despacha |
+
+Lado Next: `src/lib/sync/sync-control.ts` lê a linha com cache de 10 s e cai para
+a variável `SYNC_RUNNER` quando a tabela ainda não existe — com a linha em
+`next`, `syncRunnerMode()` devolve o mesmo de sempre. O `runDispatcher` confere a
+chave junto com a renovação do lock: virar no meio do pump faz ele parar de
+pegar, drenar e soltar o lock em ~15 s, em vez de esperar os ~12 min do orçamento.
+
+Lado worker: `SyncOwners.Parse` (Core) concede a posse só no literal `worker` —
+tabela ausente, linha ausente ou valor torto deixam o Next como dono, a mesma
+regra dos dois lados. `SyncControlStore` lê a linha; `SyncControlReader` relê a
+cada 15 s e registra a virada. O `DispatcherWorker` passou a registrar em que
+estado subiu e continua sem tocar na fila.
+
+Migrações aditivas aplicadas no MySQL local, nenhuma lida pelo Next:
+`20261208100000_sync_control` e `20261208120000_sync_day_evidence` — esta cria
+`sync_day_evidence` e `sync_planner_state`, acrescenta `created_at` a
+`ad_metrics` e a `ad_conversion_metrics`, `source` a `sync_ledger`,
+`failure_kind`/`error_code` a `sync_jobs` e o índice `sync_jobs_purge_idx`.
+`created_at` nasce sem DEFAULT de propósito: medido numa tabela de rascunho, um
+`DEFAULT CURRENT_TIMESTAMP(3)` com `ALGORITHM=INSTANT` carimba todo o histórico
+com a hora da própria migration, e a forma com `SET DEFAULT (now(3))` vira
+divergência permanente para o Prisma. A coluna é preenchida pelo caminho de
+escrita, com o mesmo instante de `sync_day_evidence.written_at`.
+
+`node mkt-sync/scripts/seed-day-evidence.mjs --dry-run` conta o que falta e
+`--confirm` semeia, em lotes mensais e com `INSERT IGNORE`: todo dia que o motor
+TS já sincronizou nasce `legacy`, dia em `error` nasce `failed`. É idempotente e
+precisa rodar de novo na véspera da troca, senão o painel diria "nunca
+sincronizado" para o que o Next sincronizou nesse meio-tempo.
+
+Falta a produção: `npm run db:drift`, o `SHOW CREATE TABLE` das tabelas de
+escrita, a busca por duplicata e o portão da Apple Ads (etapa 0 do plano), antes
+de aplicar as duas migrations lá.
+
+## Fundação de integridade — 8 dez 2026
+
+Escrita, testada contra o MySQL local, e **ligada às 16 plataformas**.
+
+`Core/Integrity/DaySettle.cs` responde quando o dia para de se mexer: fim do dia
+no fuso da conta mais o prazo da plataforma (Meta 192 h pela janela de 7 dias por
+clique, Google Ads 96 h, TikTok/Pinterest/GA4 72 h, RTB/Apple/Microsoft/OpenAI/
+AppsFlyer 48 h, loja 36 h). Plataforma sem prazo lança, de propósito: um default
+silencioso daria a ela um prazo errado para sempre.
+
+`DayState` tem seis estados — `legacy`, `open`, `closed`, `diverged`, `failed`,
+`skipped` — e projeta em `sync_ledger` o vocabulário que o Next já lê
+(`partial`/`complete`/`error`). `legacy` e `skipped` não projetam: reescrever uma
+linha legacy reabriria anos de histórico no dia da troca. Só o diário projeta,
+porque `sync_ledger` não tem granularidade.
+
+`DayEvidence.ForWrite` resolve o estado pelos fatos, nesta ordem: motivo dado
+pelo coletor, controle que não fecha, lookup degradado, enriquecimento perdido;
+e só então o prazo decide entre `open` e `closed`. **Nenhum relógio promove um
+dia**: não existe caminho de `open` para `closed` que não passe por uma coleta
+nova. É a diferença em relação às dez `CompletionStatus` de calendário, que
+diziam `complete` só porque o dia envelheceu.
+
+`Persistence/Integrity/DayEvidenceStore.UpsertInTransactionAsync` entra na mesma
+transação que gravou o dado, e `SyncLedgerStore.ProjectInTransactionAsync` logo
+depois. Evidência que falha derruba a transação e o dia não é gravado — "falha de
+ledger engolida" deixa de existir por construção. Falha e skip usam conexão
+própria, porque aí não existe transação de dado, e não apagam o que já estava:
+`written_at`, as contagens e o controle continuam valendo para a coleta anterior.
+
+### Ligado: as 16 plataformas
+
+Toda escrita de dia passa pela evidência. `<Plat>DayStore.ReplaceAsync` recebe a
+`DayEvidence`, recusa evidência de outro dia ou de outro recorte, carimba
+`created_at` em cada linha de `ad_metrics` e `ad_conversion_metrics` com o mesmo
+instante do `written_at`, e grava evidência e projeção do ledger dentro da
+transação que já existia. Nenhum CLI chama mais `MarkStatusAsync` nem
+`MarkSucceededAsync` — essa última foi apagada (etapa 4g): era ela que aplicava a
+regra da VTEX a qualquer plataforma e dava `complete` ao GA4 um dia cedo.
+
+O controle do dia — o número da própria plataforma contra o que foi gravado —
+deixou de ser um `bool` descartado e vai para a evidência:
+
+| Plataforma | Controle | Por dia? |
+|---|---|---|
+| Meta | `insights:account_spend` | sim |
+| TikTok | `report:advertiser_spend` | sim |
+| Pinterest | `analytics:ad_account` (gasto, impressões, cliques) | sim |
+| OpenAI Ads | `insights:account` (gasto, impressões, cliques) | sim |
+| RTB House | `stats:summary`, somado pelos advertisers da conta | sim |
+| Google Ads | `gaql:customer.cost_micros` | sim, **depois da etapa 4a** |
+| Microsoft Ads | `report:summary` | só quando o bloco tem um dia |
+| Apple Ads, GA4, AppsFlyer, as 6 lojas | nenhum que a API publique | — |
+
+Dia que fecha sem ter contra o quê conferir fica `closed` com
+`reason_code = 'no_control'`. "Confiável" não quer dizer a mesma coisa num dia
+conferido e num dia que ninguém conferiu, e o painel vai poder mostrar isso.
+
+**Etapa 4a, junto:** a consulta de gasto do Google Ads passou a trazer
+`segments.date`. Antes o controle vinha somado pelo bloco de 7 dias, e um dia a
+mais compensava outro a menos — o bloco fechava com os dois errados. Agora cada
+dia fecha sozinho, o dia que não fecha **não é gravado** (era só um aviso no
+stderr), e os dois DELETEs de `GoogleAdsDayStore` ficaram incondicionais: quando
+eram condicionais, um dia cuja consulta de conversões voltava vazia guardava as
+conversões da coleta anterior ao lado das métricas da nova e commitava como
+sucesso.
+
+**Etapa 4e, junto:** `Ga4DayStore` passou a apagar também
+`ga4_product_event_daily`, o cache materializado de `src/lib/product-study-ga4.ts`.
+Sem isso, regravar um dia GA4 deixava o estudo de produto preso nos números
+velhos — duas telas do mesmo painel afirmando coisas diferentes sobre o mesmo
+dia. **O mesmo defeito continua no motor TS.**
+
+Nas 6 lojas, `EcommerceOrderStore.PersistAsync` recebe a evidência e a grava na
+mesma transação dos pedidos e dos filhos. A listagem interrompida no teto de
+páginas, que antes virava `MarkPartialAsync`, agora é
+`DivergenceCode = "incomplete_listing"`, e a VTEX usa
+`"vtex_incomplete_day"` para pedido sem detalhe e janela truncada. Na AppsFlyer,
+o dia parcial vira `diverged` por `DayEvidenceStore.MarkDivergedAsync`, que
+mantém o que já estava gravado e pede releitura imediata.
+
+Uma consequência a registrar: o `complete` das lojas chega mais tarde. A regra
+antiga (`AccountTime.VtexCompletionStatus`) dava `complete` em D+1 00:10 UTC; o
+`DaySettle` das lojas espera 36 h depois do fim do dia no fuso da conta. É mais
+conservador de propósito, e vale só depois da troca.
+
+Cada `*PersistLocalTests` prova, contra o MySQL local, que nenhuma fatia de
+`ad_metrics` existe sem evidência, que nenhuma linha fica com `created_at` nulo,
+que o dia antigo fecha em `closed` e projeta `complete`, e que evidência de outro
+recorte é recusada no caminho de escrita. Esses testes passaram a correr um de
+cada vez (`[Collection("persist-local")]`): eles dividem um banco com poucas
+linhas, e ali o DELETE da fatia de uma conta varre a página inteira do índice —
+inclusive as linhas das outras contas de teste — e as escritas travavam uma na
+outra. Em produção a tabela é grande, a fatia de cada conta cai numa faixa só
+dela, e a fila nunca roda duas coletas da mesma conta, plataforma e dia juntas.
+
 ## Próxima etapa
 
-Conferir a GA4, o Google Ads, o Meta, o TikTok, a RTB House, a Apple Ads, o Pinterest e a AppsFlyer num dia real, com os diffs, no mesmo casco: disparo manual, gravação só no MySQL local. A primeira passagem de cada anúncio é um dia fechado, só diário. A da AppsFlyer usa `--metrics-only`. Microsoft e as outras redes continuam de fora.
+Duas trilhas, em paralelo.
 
-O agendamento fica por último, depois que as coletas estiverem conferidas. Aí entram fila, planner e dispatcher (`sync-queue.ts`, `sync-planner.ts`, `sync-runner.ts`, `runtime-lock.ts`), a API `POST /v1/syncs` e, só então, o proxy no Next e o cutover. O dispatcher só liga com `Sync:DispatcherEnabled=true`.
+Conferência: a GA4, o Google Ads, o Meta, o TikTok, a RTB House, a Apple Ads, o Pinterest, a AppsFlyer, o Microsoft Ads e o OpenAI Ads num dia real, com os diffs, no mesmo casco: disparo manual, gravação só no MySQL local. A primeira passagem de cada anúncio é um dia fechado, só diário. A da AppsFlyer usa `--metrics-only`. Não bloqueia o motor; bloqueia a troca.
+
+Motor: o que falta das correções pontuais (etapa 4b `Sql.Cut` em coluna de unique, 4c retry do canal da VTEX, 4d lookups de SKU que hoje somem num `catch`, 4f Ctrl-C sem evidência), o refactor `ISyncPlatform`, e então fila, planner e dispatcher — o que o `AGENDAMENTO.md` descreve, menos o flip de quatro passos, que a chave substituiu. O dispatcher exige as duas coisas: `Sync:DispatcherEnabled=true` e `owner = 'worker'`.
 
 ## Testes
 
-`dotnet test` cobre estrutura, vetores AES-GCM contra o Node, parse da `DATABASE_URL`, ids de plataforma, JWT ES256 da Apple, o envelope SOAP da Microsoft, as regras VTEX (dia no fuso, desconto, documento, marketplace, classificação e a partição da página 31), as regras Shopify (documento, identidade, busca do dia, página, espera do balde, país e o mapeamento de um pedido), as regras Uappi (data sem fuso, filtro `dataEmissao`, subpedido, variação zero, rateio com frete de fora, URL de vitrine, bonificado e o mapeamento de um pedido), as regras Uoou (página de 50, canal da conta, crédito com frete, flag desligada, Pix que não conta como crédito, data sem fuso e o mapeamento de um pedido), as regras Nuvemshop (página de 200, cursor `Link`, idioma, `app_id` zero, frete zero, hora sem offset em UTC e o mapeamento de um pedido) as regras Tray (página de 50, data no fuso, token dentro da folga, cupom, cancelamento, desconto da linha e o mapeamento de um pedido) e as regras GA4 (dia UTC de hoje fora, filtro web/app, dedupe, tolerância e repartição sem `(other)`), as regras Google Ads (bloco de 7, campanha coberta, rollup horário, cota e orçamento) e as regras Meta (bloco de 7, espera de limite, quartil que permanece no split, `omni_purchase`, gasto que não fecha, actions horárias, ThruPlay e id apagado) e as regras TikTok (bloco de 7, `STATUS_ALL`, receita do pixel, hora ilegível, gasto que não fecha, corte de 20 mil e página incompleta) e as regras RTB House (bloco de 7, `ATTRIBUTED` em UTC, tolerância, id prefixado, hora ilegível, gasto que não fecha e advertiser que segura o dia) e as regras Apple Ads (bloco de 7, ORTZ, controle sem granularidade, tolerância, `other` com número, id cru, instalação sem toque, hora ilegível, rebase que não regrava o diário e janela de 90 e de 365) e as regras Pinterest (bloco de 7, fuso da conta, microunidades, gasto que não fecha, hora ilegível e janela de 8 dias) e as regras AppsFlyer (activity zerada, 400 que não cita KPI, soma que não fecha, id de campanha vazio, linha sem data, teto de 1 milhão, janela da Apple e TTL de 20 horas). Os testes VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest e AppsFlyer não chamam a API de produção. O cliente GA4, o do Google Ads, o do TikTok, o da RTB House, o da Apple Ads, o do Pinterest e o da AppsFlyer são exercitados com um handler falso. `DatabaseDecryptTests` lê o MySQL local e compara o hash com o Node; não imprime segredo.
+`dotnet test` cobre estrutura, vetores AES-GCM contra o Node, parse da `DATABASE_URL`, ids de plataforma, JWT ES256 da Apple, o envelope SOAP da Microsoft, as regras VTEX (dia no fuso, desconto, documento, marketplace, classificação e a partição da página 31), as regras Shopify (documento, identidade, busca do dia, página, espera do balde, país e o mapeamento de um pedido), as regras Uappi (data sem fuso, filtro `dataEmissao`, subpedido, variação zero, rateio com frete de fora, URL de vitrine, bonificado e o mapeamento de um pedido), as regras Uoou (página de 50, canal da conta, crédito com frete, flag desligada, Pix que não conta como crédito, data sem fuso e o mapeamento de um pedido), as regras Nuvemshop (página de 200, cursor `Link`, idioma, `app_id` zero, frete zero, hora sem offset em UTC e o mapeamento de um pedido) as regras Tray (página de 50, data no fuso, token dentro da folga, cupom, cancelamento, desconto da linha e o mapeamento de um pedido) e as regras GA4 (dia UTC de hoje fora, filtro web/app, dedupe, tolerância e repartição sem `(other)`), as regras Google Ads (bloco de 7, campanha coberta, rollup horário, cota e orçamento) e as regras Meta (bloco de 7, espera de limite, quartil que permanece no split, `omni_purchase`, gasto que não fecha, actions horárias, ThruPlay e id apagado) e as regras TikTok (bloco de 7, `STATUS_ALL`, receita do pixel, hora ilegível, gasto que não fecha, corte de 20 mil e página incompleta) e as regras RTB House (bloco de 7, `ATTRIBUTED` em UTC, tolerância, id prefixado, hora ilegível, gasto que não fecha e advertiser que segura o dia) e as regras Apple Ads (bloco de 7, ORTZ, controle sem granularidade, tolerância, `other` com número, id cru, instalação sem toque, hora ilegível, rebase que não regrava o diário e janela de 90 e de 365) e as regras Pinterest (bloco de 7, fuso da conta, microunidades, gasto que não fecha, hora ilegível e janela de 8 dias) e as regras AppsFlyer (activity zerada, 400 que não cita KPI, soma que não fecha, id de campanha vazio, linha sem data, teto de 1 milhão, janela da Apple e TTL de 20 horas) e as regras Microsoft Ads (bloco de 7, fuso nulo no diário, `Brasilia` no horário, hora ilegível, meta zerada, gasto que não fecha e tolerância de 1%) e as regras OpenAI Ads (bloco de 7, campos de venda só no diário, rollup de anúncio para campanha, venda aplicada em `order_created`, hora ilegível, gasto que não fecha e `deleted` que vira `removed`). Os testes VTEX, Shopify, Uappi, Uoou, Nuvemshop, Tray, GA4, Google Ads, Meta, TikTok, RTB House, Apple Ads, Pinterest, AppsFlyer, Microsoft Ads e OpenAI Ads não chamam a API de produção. O cliente GA4, o do Google Ads, o do TikTok, o da RTB House, o da Apple Ads, o do Pinterest, o da AppsFlyer, o da Microsoft Ads e o do OpenAI Ads são exercitados com um handler falso. `DatabaseDecryptTests` lê o MySQL local e compara o hash com o Node; não imprime segredo. `ConnectionProbeTests` cobre a sonda da AppsFlyer: uma chamada a `/api/mng/apps` por conexão, token recusado, lista vazia, token ausente e app que não aparece.
 
 A rodada de desempenho acrescentou testes de ordem preservada no `TaskMap.All`,
 do token bucket do `RateGate` (rajada, saturação, 429, recuperação e teto
@@ -578,6 +780,6 @@ concorrência contra os limites documentados, da janela VTEX indivisível que vo
 como parcial, da recuperação do `pageSize` da Shopify, da espera por saldo de
 pontos, de um item sem `variant` que mantém produto e coleções, e dos itens além
 dos 50 primeiros, mais a conferência do caminho de escrita contra o MySQL
-local. A coleta GA4 acrescentou as regras do dia (filtro web/app, dedupe, tolerância e repartição de `(other)`), o cliente que pagina e refresca o token num 401, o bloco de 7 dias que permanece numa chamada quando a resposta vem completa, a repartição de transação por canal, o item sem origem na query, e a regravação do dia no MySQL local. A coleta Google Ads acrescentou blocos de 7 e de 1, campanha coberta que não duplica, rollup horário, hora inválida, quartil só no anúncio diário, categoria `funnel`, linha zerada, as quatro consultas em paralelo, o 401 que renova uma vez, a cota que não dispara o bloco seguinte, o orçamento que recusa um bloco de 4 quando restam 3, e a regravação do dia no MySQL local sem apagar a outra granularidade. A coleta Meta acrescentou a espera do header de uso e do código 80004, a página que quebra no meio, o gasto que não fecha, as actions horárias e o ThruPlay que não gravam, o split por campanha sem tirar quartil, o relatório assíncrono que só entra com `Job Completed`, a segunda conta de anúncio que segura a primeira, o dia fechado de um bloco que grava sozinho, e a regravação no MySQL local com o horário sem apagar o diário. A coleta TikTok acrescentou a espera de `40100` e a parada depois de três bloqueios, o `40002` que não repete, as páginas em paralelo com a ordem preservada, o total que muda e na segunda vez derruba, a página que quebra no meio, o gasto que não fecha, a hora ilegível, o corte de 20 mil que reparte por campanha, o bloco que cai para o dia, o horário sem funil diário, e a regravação no MySQL local com o horário sem apagar o diário. A coleta RTB House acrescentou a espera da janela de `X-Resource-Usage` e a parada no terceiro `429`, o `groupBy` recusado que não repete e parte por subcampanha, o `5xx` que para na quarta tentativa, o stats um por vez, o dia que não fecha, o advertiser aberto que segura a loja, o bloco que cai para o dia, a hora ilegível, e a regravação no MySQL local com o horário sem apagar o diário. A coleta Apple Ads acrescentou a espera de `Retry-After` e a parada quando a espera passa de dois minutos ou no terceiro `429`, o `400` que não repete, o `401` que renova o JWT uma vez, o `5xx` que para na quarta tentativa, a página sem `totalCount` que não grava, as páginas seguintes com no máximo duas em voo, o gasto que não fecha, a família aberta que segura o dia, a campanha apagada ausente que entra na consulta por id, a hora ilegível que não cai para o diário, o bloco que cai para o dia, o rebase para o fuso da loja, e a regravação no MySQL local com o horário sem apagar o diário. A coleta Pinterest acrescentou a espera de `Retry-After` e a parada no terceiro `429`, o `400` de parâmetro que não repete, o `401` que para o run, o bookmark que preserva a ordem, o gasto que não fecha, o hora a hora fora da janela de 8 dias que não grava nem apaga, o volume que cai para o relatório assíncrono, e a regravação no MySQL local com o horário sem apagar o diário. A coleta AppsFlyer acrescentou o 400 que não cita KPI e não muda o modo, o fallback quando o corpo cita `activity_sessions`, a activity zerada que não cai para o LTV, o app aberto que segura o dia, o bloco que cai para o dia, o TTL que não baixa o raw, o corte de 1 milhão que não troca a compra, a parada no terceiro `429`, o `--metrics-only` que não chama raw, a hora ilegível que fica no dia do relatório, e a regravação no MySQL local sem apagar o outro dia. São 234 no total.
+local. A coleta GA4 acrescentou as regras do dia (filtro web/app, dedupe, tolerância e repartição de `(other)`), o cliente que pagina e refresca o token num 401, o bloco de 7 dias que permanece numa chamada quando a resposta vem completa, a repartição de transação por canal, o item sem origem na query, e a regravação do dia no MySQL local. A coleta Google Ads acrescentou blocos de 7 e de 1, campanha coberta que não duplica, rollup horário, hora inválida, quartil só no anúncio diário, categoria `funnel`, linha zerada, as quatro consultas em paralelo, o 401 que renova uma vez, a cota que não dispara o bloco seguinte, o orçamento que recusa um bloco de 4 quando restam 3, e a regravação do dia no MySQL local sem apagar a outra granularidade. A coleta Meta acrescentou a espera do header de uso e do código 80004, a página que quebra no meio, o gasto que não fecha, as actions horárias e o ThruPlay que não gravam, o split por campanha sem tirar quartil, o relatório assíncrono que só entra com `Job Completed`, a segunda conta de anúncio que segura a primeira, o dia fechado de um bloco que grava sozinho, e a regravação no MySQL local com o horário sem apagar o diário. A coleta TikTok acrescentou a espera de `40100` e a parada depois de três bloqueios, o `40002` que não repete, as páginas em paralelo com a ordem preservada, o total que muda e na segunda vez derruba, a página que quebra no meio, o gasto que não fecha, a hora ilegível, o corte de 20 mil que reparte por campanha, o bloco que cai para o dia, o horário sem funil diário, e a regravação no MySQL local com o horário sem apagar o diário. A coleta RTB House acrescentou a espera da janela de `X-Resource-Usage` e a parada no terceiro `429`, o `groupBy` recusado que não repete e parte por subcampanha, o `5xx` que para na quarta tentativa, o stats um por vez, o dia que não fecha, o advertiser aberto que segura a loja, o bloco que cai para o dia, a hora ilegível, e a regravação no MySQL local com o horário sem apagar o diário. A coleta Apple Ads acrescentou a espera de `Retry-After` e a parada quando a espera passa de dois minutos ou no terceiro `429`, o `400` que não repete, o `401` que renova o JWT uma vez, o `5xx` que para na quarta tentativa, a página sem `totalCount` que não grava, as páginas seguintes com no máximo duas em voo, o gasto que não fecha, a família aberta que segura o dia, a campanha apagada ausente que entra na consulta por id, a hora ilegível que não cai para o diário, o bloco que cai para o dia, o rebase para o fuso da loja, e a regravação no MySQL local com o horário sem apagar o diário. A coleta Pinterest acrescentou a espera de `Retry-After` e a parada no terceiro `429`, o `400` de parâmetro que não repete, o `401` que para o run, o bookmark que preserva a ordem, o gasto que não fecha, o hora a hora fora da janela de 8 dias que não grava nem apaga, o volume que cai para o relatório assíncrono, e a regravação no MySQL local com o horário sem apagar o diário. A coleta AppsFlyer acrescentou o 400 que não cita KPI e não muda o modo, o fallback quando o corpo cita `activity_sessions`, a activity zerada que não cai para o LTV, o app aberto que segura o dia, o bloco que cai para o dia, o TTL que não baixa o raw, o corte de 1 milhão que não troca a compra, a parada no terceiro `429`, o `--metrics-only` que não chama raw, a hora ilegível que fica no dia do relatório, e a regravação no MySQL local sem apagar o outro dia. A coleta Microsoft Ads acrescentou o fuso nulo no diário e o `Brasilia` no horário, a hora ilegível que não grava, a meta com zero conversões que não entra, o gasto que não fecha, o bloco que cai para o dia, o `401` que renova uma vez, a parada no segundo `401` e no developer token, a parada no terceiro `429`, o `5xx` que para na quarta tentativa, a URL com `&amp;` decodificada, o relatório vazio que apaga o dia validado, e a regravação no MySQL local com o horário sem apagar o diário. A coleta OpenAI Ads acrescentou o campo de venda que não vai no horário, o rollup de anúncio para campanha, a venda zerada de `order_created` que entra do insight, a hora ilegível que não vira zero, o gasto que não fecha, o bloco que cai para o dia, o cursor sem `last_id` que não grava, o `401` que para, a parada no terceiro `429`, o `5xx` que para na quarta tentativa, o `400` horário que não chama o diário, o `404` de conversão que ainda grava a entrega, o `400` com ids que tenta uma vez sem eles, e a regravação no MySQL local com o horário sem apagar o diário. A chave acrescentou o parse que só concede no literal `worker` e a leitura da linha no MySQL local, virando e devolvendo a chave. A fundação de integridade acrescentou o prazo por plataforma e o fuso da conta, a máquina de estados do dia, as tolerâncias, a projeção só do diário, e a evidência gravada na mesma transação do dado com rollback sem resíduo. O Meta ligado acrescentou a conferência de que métrica sem evidência não existe e de que `created_at` nunca fica nulo. São 291 no total.
 
 A sonda ao vivo não entra no `dotnet test`, para não revogar token da Uappi a cada execução. Rodar `GET /v1/connections` de propósito.

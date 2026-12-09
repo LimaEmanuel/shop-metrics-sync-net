@@ -32,11 +32,13 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
         var openai = await LoadTokenAsync(connection, "openai_connections", "api_key", Ids(accounts, row => row.OpenAiConnectionId), cancellationToken);
         var rtb = await LoadRtbAsync(connection, accounts, cancellationToken);
         var apple = await LoadAppleAsync(connection, accounts, cancellationToken);
+        var appsFlyer = await LoadTokenAsync(connection, "appsflyer_connections", "api_token", Ids(accounts, row => row.AppsFlyerConnectionId), cancellationToken);
+        var appsFlyerApps = await LoadAppsFlyerAppsAsync(connection, accountId, cancellationToken);
         var metaExtras = await LoadMetaExtrasAsync(connection, accountId, cancellationToken);
 
         var targets = new List<ConnectionTarget>();
         foreach (var account in accounts)
-            AddAccount(targets, account, google, meta, tiktok, pinterest, microsoft, openai, rtb, apple, metaExtras);
+            AddAccount(targets, account, google, meta, tiktok, pinterest, microsoft, openai, rtb, apple, appsFlyer, appsFlyerApps, metaExtras);
 
         if (!string.IsNullOrWhiteSpace(platform))
             targets.RemoveAll(target => target.Platform != platform);
@@ -55,6 +57,8 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
         IReadOnlyDictionary<string, SecretCred> openai,
         IReadOnlyDictionary<string, RtbCred> rtb,
         IReadOnlyDictionary<string, AppleCred> apple,
+        IReadOnlyDictionary<string, SecretCred> appsFlyer,
+        IReadOnlyDictionary<string, List<string>> appsFlyerApps,
         IReadOnlyDictionary<string, List<string>> metaExtras)
     {
         if (!string.IsNullOrWhiteSpace(account.GoogleAdsCustomerId))
@@ -87,6 +91,8 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
             AddRtb(targets, account, rtb);
         if (!string.IsNullOrWhiteSpace(account.AppleAdsAdAccountId))
             AddApple(targets, account, apple);
+        if (!string.IsNullOrWhiteSpace(account.AppsFlyerConnectionId))
+            AddAppsFlyer(targets, account, appsFlyer, appsFlyerApps);
 
         AddStore(targets, account);
     }
@@ -183,6 +189,35 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
             ["keyId"] = cred.KeyId,
             ["privateKey"] = cred.PrivateKey,
         });
+    }
+
+    private static void AddAppsFlyer(
+        List<ConnectionTarget> targets,
+        AccountRow account,
+        IReadOnlyDictionary<string, SecretCred> credentials,
+        IReadOnlyDictionary<string, List<string>> appsByAccount)
+    {
+        var apps = appsByAccount.TryGetValue(account.Id, out var linked) ? linked : [];
+        if (apps.Count == 0)
+        {
+            Add(targets, account, ConnectionPlatforms.AppsFlyer, "", account.AppsFlyerConnectionId, "Conexão AppsFlyer sem app ligado.", []);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(account.AppsFlyerConnectionId) || !credentials.TryGetValue(account.AppsFlyerConnectionId, out var cred))
+        {
+            foreach (var app in apps)
+                Add(targets, account, ConnectionPlatforms.AppsFlyer, app, account.AppsFlyerConnectionId, "Conexão não vinculada.", []);
+            return;
+        }
+
+        foreach (var app in apps)
+        {
+            Add(targets, account, ConnectionPlatforms.AppsFlyer, app, account.AppsFlyerConnectionId, cred.Error, new Dictionary<string, string>
+            {
+                ["apiToken"] = cred.Secret,
+            });
+        }
     }
 
     private void AddStore(List<ConnectionTarget> targets, AccountRow account)
@@ -470,6 +505,41 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
         return map;
     }
 
+    private static async Task<Dictionary<string, List<string>>> LoadAppsFlyerAppsAsync(
+        MySqlConnection connection,
+        string? accountId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT account_id, app_id FROM account_appsflyer_apps";
+        if (!string.IsNullOrWhiteSpace(accountId))
+        {
+            command.CommandText += " WHERE account_id = @accountId";
+            command.Parameters.AddWithValue("accountId", accountId);
+        }
+
+        command.CommandText += " ORDER BY created_at ASC, app_id ASC";
+        var map = new Dictionary<string, List<string>>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var id = Str(reader, "account_id");
+            var appId = Str(reader, "app_id")?.Trim();
+            if (id is null || string.IsNullOrEmpty(appId))
+                continue;
+            if (!map.TryGetValue(id, out var list))
+            {
+                list = [];
+                map[id] = list;
+            }
+
+            if (!list.Contains(appId, StringComparer.Ordinal))
+                list.Add(appId);
+        }
+
+        return map;
+    }
+
     private static async Task<List<AccountRow>> ReadAccountsAsync(
         MySqlConnection connection,
         string? accountId,
@@ -486,6 +556,7 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
                    openai_connection_id, openai_ad_account_id,
                    rtb_house_connection_id, rtb_house_advertiser_hash,
                    apple_ads_connection_id, apple_ads_ad_account_id,
+                   appsflyer_connection_id,
                    ecommerce_platform,
                    vtex_account_name, vtex_app_key, vtex_app_token, vtex_environment,
                    shopify_myshopify_domain, shopify_admin_access_token,
@@ -529,6 +600,7 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
                 RtbHouseAdvertiserHash = Str(reader, "rtb_house_advertiser_hash"),
                 AppleAdsConnectionId = Str(reader, "apple_ads_connection_id"),
                 AppleAdsAdAccountId = Str(reader, "apple_ads_ad_account_id"),
+                AppsFlyerConnectionId = Str(reader, "appsflyer_connection_id"),
                 EcommercePlatform = Str(reader, "ecommerce_platform"),
                 VtexAccountName = Str(reader, "vtex_account_name"),
                 VtexAppKey = Str(reader, "vtex_app_key"),
@@ -619,6 +691,7 @@ public sealed class AccountConnectionReader(SyncDatabase database, TokenProtecto
         public string? RtbHouseAdvertiserHash { get; init; }
         public string? AppleAdsConnectionId { get; init; }
         public string? AppleAdsAdAccountId { get; init; }
+        public string? AppsFlyerConnectionId { get; init; }
         public string? EcommercePlatform { get; init; }
         public string? VtexAccountName { get; init; }
         public string? VtexAppKey { get; init; }

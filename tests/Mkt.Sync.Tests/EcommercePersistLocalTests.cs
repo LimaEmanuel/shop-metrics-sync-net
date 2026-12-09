@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -13,12 +14,26 @@ namespace Mkt.Sync.Tests;
 /// É a conferência que a Fase 6 pedia: gravar o mesmo dia duas vezes seguidas e
 /// obter a mesma contagem. É assim que um delete removido por engano apareceria.
 /// </summary>
+[Collection("persist-local")]
 public class EcommercePersistLocalTests
 {
     private const string AccountId = "mkt-sync-test-persist";
     private const string Platform = "vtex";
 
     // Longe de qualquer dia real: a faixa de replace apaga tudo o que cair nela.
+    private static DayEvidence Evidence()
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = AccountId,
+                Platform = Platform,
+                Ymd = Day.ToString("yyyy-MM-dd"),
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt(Platform, Day.ToString("yyyy-MM-dd"), "America/Sao_Paulo"),
+                RunId = DayEvidence.NewRunId(),
+            },
+            DateTime.UtcNow);
+
     private static readonly DateTime Day = new(2001, 3, 4, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
@@ -36,7 +51,7 @@ public class EcommercePersistLocalTests
             var orders = new[] { Order("tst-1", 2), Order("tst-2", 1) };
 
             var first = await store.PersistAsync(
-                AccountId, Platform, "America/Sao_Paulo", null, orders, CancellationToken.None,
+                AccountId, Platform, "America/Sao_Paulo", null, orders, Evidence(), CancellationToken.None,
                 syncCustomerHistory: false);
             Assert.Equal(2, first.Orders);
             var baseline = await CountsAsync(connectionString);
@@ -45,19 +60,19 @@ public class EcommercePersistLocalTests
             // Segunda passagem idêntica: sem faixa de replace, o delete por
             // external_order_id é a única defesa contra duplicata.
             await store.PersistAsync(
-                AccountId, Platform, "America/Sao_Paulo", null, orders, CancellationToken.None,
+                AccountId, Platform, "America/Sao_Paulo", null, orders, Evidence(), CancellationToken.None,
                 syncCustomerHistory: false);
             Assert.Equal(baseline, await CountsAsync(connectionString));
 
             // Terceira passagem com faixa: os dois deletes rodam juntos.
             await store.PersistAsync(
-                AccountId, Platform, "America/Sao_Paulo", null, orders, CancellationToken.None,
+                AccountId, Platform, "America/Sao_Paulo", null, orders, Evidence(), CancellationToken.None,
                 replaceFrom: Day.AddDays(-1), replaceTo: Day.AddDays(1), syncCustomerHistory: false);
             Assert.Equal(baseline, await CountsAsync(connectionString));
 
             // Dia que encolheu: o pedido que sumiu da plataforma sai do banco.
             await store.PersistAsync(
-                AccountId, Platform, "America/Sao_Paulo", null, [orders[0]], CancellationToken.None,
+                AccountId, Platform, "America/Sao_Paulo", null, [orders[0]], Evidence(), CancellationToken.None,
                 replaceFrom: Day.AddDays(-1), replaceTo: Day.AddDays(1), syncCustomerHistory: false);
             Assert.Equal((1, 2, 1), await CountsAsync(connectionString));
         }
@@ -162,6 +177,8 @@ public class EcommercePersistLocalTests
             "DELETE FROM ecommerce_categories WHERE account_id = @a",
             "DELETE FROM ecommerce_collections WHERE account_id = @a",
             "DELETE FROM customer_order_history WHERE account_id = @a",
+            "DELETE FROM sync_ledger WHERE account_id = @a",
+            "DELETE FROM sync_day_evidence WHERE account_id = @a",
             "DELETE FROM accounts WHERE id = @a",
         ];
         foreach (var sql in statements)

@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 namespace Mkt.Sync.Core.Meta;
 
 public enum MetaGranularity
@@ -81,9 +82,17 @@ public sealed record MetaSlice(
     IReadOnlyList<MetaEntity> Entities,
     IReadOnlyList<MetaMetric> Metrics,
     IReadOnlyList<MetaConversion> Conversions,
-    IReadOnlySet<string> ValidatedDays)
+    IReadOnlySet<string> ValidatedDays,
+    IReadOnlyDictionary<string, DayControl> Control)
 {
-    public static MetaSlice Empty { get; } = new([], [], [], new HashSet<string>(StringComparer.Ordinal));
+    public static MetaSlice Empty { get; } = new(
+        [], [], [],
+        new HashSet<string>(StringComparer.Ordinal),
+        new Dictionary<string, DayControl>(StringComparer.Ordinal));
+
+    /// <summary>O controle do dia, somado sobre todas as contas de anúncio.</summary>
+    public DayControl? ControlFor(string day)
+        => Control.GetValueOrDefault(day);
 
     public (IReadOnlyList<MetaMetric> Metrics, IReadOnlyList<MetaConversion> Conversions) ForDay(string day)
         => (

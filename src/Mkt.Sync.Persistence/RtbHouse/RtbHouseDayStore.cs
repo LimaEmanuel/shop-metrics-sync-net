@@ -1,6 +1,8 @@
 using System.Globalization;
 using Mkt.Sync.Core.RtbHouse;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.RtbHouse;
@@ -8,10 +10,14 @@ namespace Mkt.Sync.Persistence.RtbHouse;
 public sealed class RtbHouseDayStore
 {
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public RtbHouseDayStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
     }
 
     /// <summary>
@@ -25,8 +31,10 @@ public sealed class RtbHouseDayStore
         IReadOnlyList<RtbHouseMetric> metrics,
         IReadOnlyList<RtbHouseConversion> conversions,
         bool replaceWhenEmpty,
+        DayEvidence evidence,
         CancellationToken cancellationToken)
     {
+        RequireMatch(evidence, accountId, day, granularity);
         if (!replaceWhenEmpty && metrics.Count == 0 && conversions.Count == 0)
             return;
 
@@ -47,9 +55,11 @@ public sealed class RtbHouseDayStore
                 [accountId, RtbHouseRules.Platform, day, granularity],
                 cancellationToken);
             if (metrics.Count > 0)
-                await InsertMetricsAsync(connection, transaction, accountId, metrics, cancellationToken);
+                await InsertMetricsAsync(connection, transaction, accountId, metrics, evidence.WrittenAt, cancellationToken);
             if (conversions.Count > 0)
-                await InsertConversionsAsync(connection, transaction, accountId, conversions, cancellationToken);
+                await InsertConversionsAsync(connection, transaction, accountId, conversions, evidence.WrittenAt, cancellationToken);
+            await _evidence.UpsertInTransactionAsync(connection, transaction, evidence, cancellationToken);
+            await _ledger.ProjectInTransactionAsync(connection, transaction, evidence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }, cancellationToken);
     }
@@ -152,14 +162,33 @@ public sealed class RtbHouseDayStore
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// A evidência tem de falar do mesmo recorte que está sendo gravado. Errar
+    /// isso marcaria um dia com a conferência de outro.
+    /// </summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string day, string granularity)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != RtbHouseRules.Platform
+            || evidence.Ymd != day
+            || evidence.Granularity != granularity)
+        {
+            throw new ArgumentException(
+                "Evidência de outro recorte: " + evidence.Platform + " " + evidence.Ymd + " " + evidence.Granularity
+                + " para " + RtbHouseRules.Platform + " " + day + " " + granularity + ".",
+                nameof(evidence));
+        }
+    }
+
     private static async Task InsertMetricsAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<RtbHouseMetric> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 40;
+        const int width = 41;
         for (var offset = 0; offset < rows.Count; offset += RtbHouseRules.InsertChunk)
         {
             var count = Math.Min(RtbHouseRules.InsertChunk, rows.Count - offset);
@@ -209,6 +238,8 @@ public sealed class RtbHouseDayStore
                 args.Add(Cut(row.Currency, 3));
                 args.Add(0L);
                 args.Add(0L);
+                // Mesmo instante do `written_at` da evidência.
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -222,7 +253,7 @@ public sealed class RtbHouseDayStore
                    ad_platform_id, ad_name, impressions, reach, frequency, clicks, link_clicks,
                    spend, conversions, conversion_value, engagements, shares, comments, likes, saves,
                    video_views, video_p25, video_p50, video_p75, video_p100,
-                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay)
+                   cpc, cpm, ctr, cpl, cpa, roas, currency, video_3s, video_thruplay, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),
@@ -236,9 +267,10 @@ public sealed class RtbHouseDayStore
         MySqlTransaction transaction,
         string accountId,
         IReadOnlyList<RtbHouseConversion> rows,
+        DateTime writtenAt,
         CancellationToken cancellationToken)
     {
-        const int width = 15;
+        const int width = 16;
         for (var offset = 0; offset < rows.Count; offset += RtbHouseRules.InsertChunk)
         {
             var count = Math.Min(RtbHouseRules.InsertChunk, rows.Count - offset);
@@ -263,6 +295,8 @@ public sealed class RtbHouseDayStore
                 args.Add(Sql.Money(row.Conversions));
                 args.Add(Sql.Money(row.ConversionValue));
                 args.Add(Sql.Money(row.CostPerConversion));
+                // Mesmo instante do `written_at` da evidência.
+                args.Add(Sql.ForDb(writtenAt));
                 groups[index] = "(" + Sql.InClause(start, width) + ")";
             }
 
@@ -274,7 +308,7 @@ public sealed class RtbHouseDayStore
                   (id, account_id, platform, granularity, date, hour,
                    campaign_platform_id, adgroup_platform_id, ad_platform_id,
                    conversion_action, conversion_source, conversion_category,
-                   conversions, conversion_value, cost_per_conversion)
+                   conversions, conversion_value, cost_per_conversion, created_at)
                 VALUES
                 """
                 + string.Join(", ", groups),

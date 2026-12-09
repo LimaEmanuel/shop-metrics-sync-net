@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.AppsFlyer;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.AppsFlyer;
@@ -10,6 +11,7 @@ namespace Mkt.Sync.Tests;
 /// Grava o mesmo dia duas vezes no MySQL local. A conta de teste é removida no fim.
 /// Nenhuma API é chamada e as contas reais não entram.
 /// </summary>
+[Collection("persist-local")]
 public class AppsFlyerPersistLocalTests
 {
     private const string AccountId = "mkt-sync-test-appsflyer";
@@ -30,21 +32,21 @@ public class AppsFlyerPersistLocalTests
             var store = new AppsFlyerDayStore(new SyncDatabase(databaseUrl));
             var ledger = new SyncLedgerStore(new SyncDatabase(databaseUrl));
             var apps = new[] { "app.one", "app.two" };
-            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um"), Metric("app.one", "Dois", "8"), Metric("app.two", "Outro", "3")], CancellationToken.None);
+            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um"), Metric("app.one", "Dois", "8"), Metric("app.two", "Outro", "3")], Evidence(Day), CancellationToken.None);
             Assert.Equal(3, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @d"));
-            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um"), Metric("app.one", "Dois", "8"), Metric("app.two", "Outro", "3")], CancellationToken.None);
+            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um"), Metric("app.one", "Dois", "8"), Metric("app.two", "Outro", "3")], Evidence(Day), CancellationToken.None);
             Assert.Equal(3, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @d"));
 
-            await store.ReplaceMetricsAsync(AccountId, OtherDay, apps, [Metric("app.one", "Fica", "1", OtherDay)], CancellationToken.None);
-            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um")], CancellationToken.None);
+            await store.ReplaceMetricsAsync(AccountId, OtherDay, apps, [Metric("app.one", "Fica", "1", OtherDay)], Evidence(OtherDay), CancellationToken.None);
+            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um")], Evidence(Day), CancellationToken.None);
             Assert.Equal(1, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @d"));
             Assert.Equal(1, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @o"));
 
-            await store.ReplaceMetricsAsync(AccountId, Day, apps, [], CancellationToken.None);
+            await store.ReplaceMetricsAsync(AccountId, Day, apps, [], Evidence(Day), CancellationToken.None);
             Assert.Equal(0, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @d"));
             Assert.Equal(1, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @o"));
 
-            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um")], CancellationToken.None);
+            await store.ReplaceMetricsAsync(AccountId, Day, apps, [Metric("app.one", "Um")], Evidence(Day), CancellationToken.None);
             await ledger.MarkStatusAsync(AccountId, AppsFlyerRules.Platform, Day, "complete", CancellationToken.None);
             await ledger.MarkFailedAsync(AccountId, AppsFlyerRules.Platform, Day, "soma não fechou", CancellationToken.None);
             Assert.Equal(1, await CountAsync(connectionString, "SELECT COUNT(*) FROM appsflyer_daily_metrics WHERE account_id = @a AND date = @d"));
@@ -101,6 +103,19 @@ public class AppsFlyerPersistLocalTests
         command.Parameters.AddWithValue("@o", OtherDay);
         return Convert.ToInt64(await command.ExecuteScalarAsync());
     }
+
+    private static DayEvidence Evidence(string ymd)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = AccountId,
+                Platform = AppsFlyerRules.Platform,
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt(AppsFlyerRules.Platform, ymd, "America/Sao_Paulo"),
+                RunId = DayEvidence.NewRunId(),
+            },
+            DateTime.UtcNow);
 
     private static async Task<string> TextAsync(string connectionString, string sql)
     {
@@ -161,6 +176,7 @@ public class AppsFlyerPersistLocalTests
             "DELETE FROM appsflyer_raw_pulls WHERE account_id = @a",
             "DELETE FROM ecommerce_orders WHERE account_id = @a",
             "DELETE FROM sync_ledger WHERE account_id = @a",
+            "DELETE FROM sync_day_evidence WHERE account_id = @a",
             "DELETE FROM accounts WHERE id = @a",
         })
         {

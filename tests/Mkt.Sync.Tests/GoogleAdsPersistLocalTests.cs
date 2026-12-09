@@ -1,3 +1,4 @@
+using Mkt.Sync.Core.Integrity;
 using System.Text.Json;
 using Mkt.Sync.Core.GoogleAds;
 using Mkt.Sync.Persistence;
@@ -10,6 +11,7 @@ namespace Mkt.Sync.Tests;
 /// Grava o mesmo dia duas vezes no MySQL local. A conta de teste é removida no fim.
 /// Nenhuma API é chamada e as contas reais não entram.
 /// </summary>
+[Collection("persist-local")]
 public class GoogleAdsPersistLocalTests
 {
     private const string AccountId = "mkt-sync-test-gads";
@@ -30,20 +32,20 @@ public class GoogleAdsPersistLocalTests
             await store.UpsertEntitiesAsync(AccountId, [Campaign("Novo"), Ad()], CancellationToken.None);
             await store.UpsertEntitiesAsync(AccountId, [Campaign("Novo"), Ad()], CancellationToken.None);
 
-            await store.ReplaceAsync(AccountId, Day, [Metric("100"), Metric("101")], [Conversion()], CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("100"), Metric("101")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((2, 1, 0), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, [Metric("100"), Metric("101")], [Conversion()], CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("100"), Metric("101")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((2, 1, 0), await CountsAsync(connectionString));
             Assert.Equal(2, await ScalarAsync(connectionString, "SELECT COUNT(*) FROM ad_entities WHERE account_id = @a AND platform = 'google_ads'"));
 
-            await store.ReplaceAsync(AccountId, Day, [Metric("100")], [Conversion()], CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [Metric("100")], [Conversion()], true, Evidence("daily"), CancellationToken.None);
             Assert.Equal((1, 1, 0), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, [], [], CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "daily", [], [], false, Evidence("daily"), CancellationToken.None);
             Assert.Equal((1, 1, 0), await CountsAsync(connectionString));
 
-            await store.ReplaceAsync(AccountId, Day, [Hourly(3), Hourly(4)], [], CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "hourly", [Hourly(3), Hourly(4)], [], true, Evidence("hourly"), CancellationToken.None);
             Assert.Equal((1, 1, 2), await CountsAsync(connectionString));
-            await store.ReplaceAsync(AccountId, Day, [Hourly(3)], [], CancellationToken.None);
+            await store.ReplaceAsync(AccountId, Day, "hourly", [Hourly(3)], [], true, Evidence("hourly"), CancellationToken.None);
             Assert.Equal((1, 1, 1), await CountsAsync(connectionString));
 
             await store.MergeCreativesAsync(
@@ -141,6 +143,19 @@ public class GoogleAdsPersistLocalTests
             await ScalarAsync(connectionString, "SELECT COUNT(*) FROM ad_metrics WHERE account_id = @a AND date = @d AND granularity = 'hourly'"));
     }
 
+    private static DayEvidence Evidence(string granularity)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = AccountId,
+                Platform = GoogleAdsRules.Platform,
+                Ymd = Day,
+                Granularity = granularity,
+                SettlesAt = DaySettle.SettleAt(GoogleAdsRules.Platform, Day, "America/Sao_Paulo"),
+                RunId = DayEvidence.NewRunId(),
+            },
+            DateTime.UtcNow);
+
     private static async Task<int> ScalarAsync(string connectionString, string sql)
     {
         await using var connection = new MySqlConnection(connectionString);
@@ -188,6 +203,8 @@ public class GoogleAdsPersistLocalTests
             "DELETE FROM ad_metrics WHERE account_id = @a",
             "DELETE FROM ad_conversion_metrics WHERE account_id = @a",
             "DELETE FROM ad_entities WHERE account_id = @a",
+            "DELETE FROM sync_ledger WHERE account_id = @a",
+            "DELETE FROM sync_day_evidence WHERE account_id = @a",
             "DELETE FROM sync_ledger WHERE account_id = @a",
             "DELETE FROM accounts WHERE id = @a",
         })

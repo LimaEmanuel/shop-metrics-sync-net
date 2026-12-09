@@ -1,6 +1,7 @@
 using Mkt.Sync.Adapters.Ecommerce.Vtex;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
 
@@ -48,6 +49,7 @@ public static class VtexSyncCli
         var account = await new VtexAccountStore(database).RequireAsync(accountId, cancellationToken);
         var store = new EcommerceOrderStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 512);
         var transport = new VtexHttpTransport(http, VtexEndpoints.BaseUrl(account.AccountName, account.Environment), account.AppKey, account.AppToken);
         var channels = await VtexOrderFetcher.LoadSalesChannelsAsync(transport, cancellationToken);
@@ -79,7 +81,6 @@ public static class VtexSyncCli
                     await persistGate.WaitAsync(cancellationToken);
                     try
                     {
-                        var saved = await store.PersistAsync(account.Id, "vtex", account.TimeZone, account.LookbackMonths, identified, CancellationToken.None, syncCustomerHistory: false);
                         var reasons = new List<string>();
                         if (fetched.FailedOrderIds.Count > 0)
                         {
@@ -92,19 +93,16 @@ public static class VtexSyncCli
                         if (fetched.Truncation is { } truncation)
                             reasons.Add(truncation);
 
-                        if (reasons.Count > 0)
-                        {
-                            await ledger.MarkPartialAsync(
-                                account.Id,
-                                "vtex",
-                                ymd,
-                                string.Join(" | ", reasons),
-                                CancellationToken.None);
-                        }
-                        else
-                        {
-                            await ledger.MarkSucceededAsync(account.Id, "vtex", ymd, DateTime.UtcNow, CancellationToken.None);
-                        }
+                        // A evidência e o ledger saem na mesma transação do pedido.
+                        var saved = await store.PersistAsync(
+                            account.Id,
+                            "vtex",
+                            account.TimeZone,
+                            account.LookbackMonths,
+                            identified,
+                            Evidence(account, ymd, identified.Count, reasons, runId),
+                            CancellationToken.None,
+                            syncCustomerHistory: false);
 
                         Console.WriteLine($"[VTEX] ✓ {ymd}: {saved.Orders}/{fetched.ListedOrders} pedido(s), {saved.Items} item(ns), {fetched.SoldSkus} SKU(s)");
                     }
@@ -162,4 +160,25 @@ public static class VtexSyncCli
             : $"[VTEX] Concluído com {failedDays} dia(s) em falha.");
         return failedDays == 0 ? 0 : 1;
     }
+
+    private static DayEvidence Evidence(
+        VtexAccount account,
+        string ymd,
+        int orders,
+        IReadOnlyList<string> reasons,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = "vtex",
+                Ymd = ymd,
+                Granularity = DayStates.Daily,
+                SettlesAt = DaySettle.SettleAt("vtex", ymd, account.TimeZone),
+                RunId = runId,
+                RowsWritten = orders,
+                DivergenceCode = reasons.Count == 0 ? null : "vtex_incomplete_day",
+                DivergenceReason = reasons.Count == 0 ? null : string.Join(" | ", reasons),
+            },
+            DateTime.UtcNow);
 }

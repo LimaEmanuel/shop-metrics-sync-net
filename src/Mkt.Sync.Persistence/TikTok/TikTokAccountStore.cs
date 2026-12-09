@@ -8,6 +8,7 @@ namespace Mkt.Sync.Persistence.TikTok;
 public sealed record TikTokAccount(
     string Id,
     string Name,
+    string? TimeZone,
     string AccessToken,
     string AdvertiserId);
 
@@ -29,7 +30,7 @@ public sealed class TikTokAccountStore
             var rows = await Sql.QueryAsync(
                 connection,
                 """
-                SELECT a.id, a.name, a.tiktok_ad_account_id, c.access_token, c.status
+                SELECT a.id, a.name, a.timezone, a.tiktok_ad_account_id, c.access_token, c.status
                 FROM accounts a
                 JOIN tiktok_connections c ON c.id COLLATE utf8mb4_unicode_ci = a.tiktok_connection_id
                 WHERE a.id = @p0
@@ -41,7 +42,8 @@ public sealed class TikTokAccountStore
                     reader.IsDBNull(1) ? "" : reader.GetString(1),
                     reader.IsDBNull(2) ? null : reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetString(3),
-                    reader.IsDBNull(4) ? null : reader.GetString(4)),
+                    reader.IsDBNull(4) ? null : reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5)),
                 token);
             return rows.Count == 0 ? null : rows[0];
         }, cancellationToken);
@@ -54,7 +56,7 @@ public sealed class TikTokAccountStore
             throw new InvalidOperationException("Conexão TikTok não configurada ou inativa para a conta " + accountId + ".");
         }
 
-        return new TikTokAccount(row.Id, row.Name, ReadSecret(row.AccessToken), row.AdvertiserId.Trim());
+        return new TikTokAccount(row.Id, row.Name, row.TimeZone, ReadSecret(row.AccessToken), row.AdvertiserId.Trim());
     }
 
     private string ReadSecret(string stored)
@@ -76,6 +78,7 @@ public sealed class TikTokAccountStore
     private sealed record AccountRow(
         string Id,
         string Name,
+        string? TimeZone,
         string? AdvertiserId,
         string? AccessToken,
         string? Status);

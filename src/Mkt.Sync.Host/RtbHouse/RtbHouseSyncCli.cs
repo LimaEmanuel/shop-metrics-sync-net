@@ -2,6 +2,7 @@ using Mkt.Sync.Adapters.RtbHouse;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Core.RtbHouse;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -54,6 +55,7 @@ public static class RtbHouseSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new RtbHouseDayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 4);
         using var client = new RtbHouseClient(http, account.Email, account.Password);
         var collector = new RtbHouseCollector(client, account.Advertisers);
@@ -101,17 +103,8 @@ public static class RtbHouseSyncCli
                                 metrics,
                                 conversions,
                                 replaceWhenEmpty: true,
+                                Evidence(account, mode, day, metrics.Count, conversions.Count, slice.ControlFor(day), runId),
                                 CancellationToken.None);
-                            if (mode == RtbHouseGranularity.Daily)
-                            {
-                                await ledger.MarkStatusAsync(
-                                    account.Id,
-                                    RtbHouseRules.Platform,
-                                    day,
-                                    RtbHouseRules.CompletionStatus(day, DateTime.UtcNow),
-                                    CancellationToken.None);
-                            }
-
                             Console.WriteLine($"[RTB House] ✓ {day} {Label(mode)}: {metrics.Count} métricas, {conversions.Count} conversões");
                         }
                     }
@@ -150,6 +143,29 @@ public static class RtbHouseSyncCli
             : $"[RTB House] Concluído com {failed} dia(s) em falha.");
         return 1;
     }
+
+    private static DayEvidence Evidence(
+        RtbHouseAccount account,
+        RtbHouseGranularity mode,
+        string day,
+        int metrics,
+        int conversions,
+        DayControl? control,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = RtbHouseRules.Platform,
+                Ymd = day,
+                Granularity = Label(mode),
+                SettlesAt = DaySettle.SettleAt(RtbHouseRules.Platform, day, account.TimeZone),
+                RunId = runId,
+                RowsWritten = metrics,
+                ConversionRowsWritten = conversions,
+                Control = control,
+            },
+            DateTime.UtcNow);
 
     private static bool Modes(string value, out IReadOnlyList<RtbHouseGranularity> modes)
     {

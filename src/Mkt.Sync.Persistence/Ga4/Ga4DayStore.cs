@@ -1,5 +1,7 @@
 using Mkt.Sync.Core.Ga4;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence.Ecommerce;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.Ga4;
@@ -9,17 +11,23 @@ public readonly record struct Ga4Persisted(int Sources, int Events, int Transact
 public sealed class Ga4DayStore
 {
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public Ga4DayStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
     }
 
     public async Task<Ga4Persisted> ReplaceAsync(
         string accountId,
         Ga4DayData day,
+        DayEvidence evidence,
         CancellationToken cancellationToken)
     {
+        RequireMatch(evidence, accountId, day.Date);
         var sources = day.Sources.ToArray();
         var events = day.Events.ToArray();
         var transactions = day.Transactions.ToArray();
@@ -34,10 +42,24 @@ public sealed class Ga4DayStore
             await InsertEventsAsync(connection, transaction, accountId, day.Date, events, cancellationToken);
             await InsertTransactionsAsync(connection, transaction, accountId, day.Date, transactions, cancellationToken);
             await InsertItemsAsync(connection, transaction, accountId, day.Date, items, cancellationToken);
+            await _evidence.UpsertInTransactionAsync(connection, transaction, evidence, cancellationToken);
+            await _ledger.ProjectInTransactionAsync(connection, transaction, evidence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }, cancellationToken);
 
         return new Ga4Persisted(sources.Length, events.Length, transactions.Length, items.Length);
+    }
+
+    /// <summary>A evidência tem de ser a deste dia; trocá-la gravaria um dia sob o estado de outro.</summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string day)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != Ga4Rules.Platform
+            || evidence.Ymd != day
+            || evidence.Granularity != DayStates.Daily)
+        {
+            throw new ArgumentException("A evidência não é deste dia.", nameof(evidence));
+        }
     }
 
     private static async Task DeleteAsync(
@@ -53,6 +75,9 @@ public sealed class Ga4DayStore
             "DELETE FROM ga4_event_metrics WHERE account_id = @p0 AND granularity = 'daily' AND date = @p1",
             "DELETE FROM ga4_transactions WHERE account_id = @p0 AND date = @p1",
             "DELETE FROM ga4_transaction_items WHERE account_id = @p0 AND date = @p1",
+            // Cache materializado de src/lib/product-study-ga4.ts: sem apagá-lo,
+            // regravar o dia deixa o estudo de produto preso nos números velhos.
+            "DELETE FROM ga4_product_event_daily WHERE account_id = @p0 AND date = @p1",
         })
         {
             await Sql.ExecAsync(connection, transaction, sql, [accountId, day], cancellationToken);

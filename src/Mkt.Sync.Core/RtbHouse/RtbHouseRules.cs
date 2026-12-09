@@ -1,4 +1,5 @@
 using System.Globalization;
+using Mkt.Sync.Core.Integrity;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -130,10 +131,16 @@ public static class RtbHouseRules
     public static string CreativeName(RtbHouseCreative creative)
         => First(creative.Business, creative.Family, creative.PackBusiness, creative.Hash);
 
+    /// <summary>Tolerância do fechamento do dinheiro, em pontos percentuais.</summary>
+    public const decimal MoneyTolerancePct = 1m;
+
+    /// <summary>Piso absoluto da tolerância, para o dia de custo quase zero.</summary>
+    public const decimal MoneyToleranceAbs = 0.05m;
+
     public static bool HasMoneyGap(decimal summary, decimal detail)
     {
         var diff = Math.Abs(summary - detail);
-        var limit = Math.Max(Math.Abs(summary) * 0.01m, 0.05m);
+        var limit = Math.Max(Math.Abs(summary) * (MoneyTolerancePct / 100m), MoneyToleranceAbs);
         return diff > limit;
     }
 
@@ -411,12 +418,27 @@ public static class RtbHouseRules
         var conversions = new List<RtbHouseConversion>();
         var closed = new HashSet<string>(StringComparer.Ordinal);
         var open = new Dictionary<string, string>(StringComparer.Ordinal);
+        // O controle que a conferência abaixo usa, guardado para a evidência.
+        var control = new Dictionary<string, DayControl>(StringComparer.Ordinal);
 
         foreach (var day in days)
         {
             var rows = parsed.Where(row => row.Day == day).ToArray();
             var actual = Totals.Sum(rows.Select(row => row.Totals));
             var expected = summaryByDay.TryGetValue(day, out var announced) ? announced : Totals.Zero;
+            control[day] = new DayControl
+            {
+                Source = "stats:summary",
+                Currency = money,
+                StoredSpend = actual.Cost,
+                ControlSpend = expected.Cost,
+                StoredImpressions = actual.Impressions,
+                ControlImpressions = expected.Impressions,
+                StoredClicks = actual.Clicks,
+                ControlClicks = expected.Clicks,
+                TolerancePct = MoneyTolerancePct,
+                ToleranceAbs = MoneyToleranceAbs,
+            };
             if (!CountsMatch(expected, actual) || HasMoneyGap(expected.Cost, actual.Cost) || HasMoneyGap(expected.Value, actual.Value))
             {
                 open[day] = GapMessage(day, expected, actual);
@@ -480,7 +502,7 @@ public static class RtbHouseRules
             }
         }
 
-        return new RtbHouseCloseResult(metrics, conversions, closed, open);
+        return new RtbHouseCloseResult(metrics, conversions, closed, open, control);
     }
 
     public static RtbHouseSlice Merge(
@@ -504,13 +526,29 @@ public static class RtbHouseRules
 
         var metrics = new List<RtbHouseMetric>();
         var conversions = new List<RtbHouseConversion>();
+        // A conta tem um advertiser por parte; o controle do dia é a soma de todas.
+        var control = new Dictionary<string, DayControl>(StringComparer.Ordinal);
         foreach (var part in parts)
         {
             metrics.AddRange(part.Metrics.Where(metric => closed.Contains(metric.Date)));
             conversions.AddRange(part.Conversions.Where(conversion => closed.Contains(conversion.Date)));
+            foreach (var pair in part.Control)
+            {
+                control[pair.Key] = control.TryGetValue(pair.Key, out var prior)
+                    ? prior with
+                    {
+                        StoredSpend = (prior.StoredSpend ?? 0m) + (pair.Value.StoredSpend ?? 0m),
+                        ControlSpend = (prior.ControlSpend ?? 0m) + (pair.Value.ControlSpend ?? 0m),
+                        StoredImpressions = (prior.StoredImpressions ?? 0) + (pair.Value.StoredImpressions ?? 0),
+                        ControlImpressions = (prior.ControlImpressions ?? 0) + (pair.Value.ControlImpressions ?? 0),
+                        StoredClicks = (prior.StoredClicks ?? 0) + (pair.Value.StoredClicks ?? 0),
+                        ControlClicks = (prior.ControlClicks ?? 0) + (pair.Value.ControlClicks ?? 0),
+                    }
+                    : pair.Value;
+            }
         }
 
-        return new RtbHouseSlice(entities, metrics, conversions, closed, reasons);
+        return new RtbHouseSlice(entities, metrics, conversions, closed, reasons, control);
     }
 
     private static string StatsUrl(string hash, string path, string groupBy, string from, string to, string? subcampaign)
@@ -1012,4 +1050,5 @@ public sealed record RtbHouseCloseResult(
     IReadOnlyList<RtbHouseMetric> Metrics,
     IReadOnlyList<RtbHouseConversion> Conversions,
     IReadOnlySet<string> ClosedDays,
-    IReadOnlyDictionary<string, string> OpenDays);
+    IReadOnlyDictionary<string, string> OpenDays,
+    IReadOnlyDictionary<string, DayControl> Control);

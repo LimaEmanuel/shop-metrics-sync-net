@@ -9,6 +9,7 @@ namespace Mkt.Sync.Persistence.RtbHouse;
 public sealed record RtbHouseAccount(
     string Id,
     string Name,
+    string? TimeZone,
     string Email,
     string Password,
     IReadOnlyList<RtbHouseAdvertiserScope> Advertisers);
@@ -31,7 +32,7 @@ public sealed class RtbHouseAccountStore
             var rows = await Sql.QueryAsync(
                 connection,
                 """
-                SELECT a.id, a.name, a.rtb_house_advertiser_hash, a.rtb_house_advertiser_name,
+                SELECT a.id, a.name, a.timezone, a.rtb_house_advertiser_hash, a.rtb_house_advertiser_name,
                        c.email, c.password, c.status
                 FROM accounts a
                 JOIN rtb_house_connections c ON c.id COLLATE utf8mb4_unicode_ci = a.rtb_house_connection_id
@@ -46,7 +47,8 @@ public sealed class RtbHouseAccountStore
                     reader.IsDBNull(3) ? null : reader.GetString(3),
                     reader.IsDBNull(4) ? null : reader.GetString(4),
                     reader.IsDBNull(5) ? null : reader.GetString(5),
-                    reader.IsDBNull(6) ? null : reader.GetString(6)),
+                    reader.IsDBNull(6) ? null : reader.GetString(6),
+                    reader.IsDBNull(7) ? null : reader.GetString(7)),
                 token);
             return rows.Count == 0 ? null : rows[0];
         }, cancellationToken);
@@ -89,7 +91,7 @@ public sealed class RtbHouseAccountStore
             advertisers.Add(new RtbHouseAdvertiserScope(hash, Blank(extra.Name), true));
         }
 
-        return new RtbHouseAccount(row.Id, row.Name, row.Email.Trim(), ReadSecret(row.Password), advertisers);
+        return new RtbHouseAccount(row.Id, row.Name, row.TimeZone, row.Email.Trim(), ReadSecret(row.Password), advertisers);
     }
 
     private string ReadSecret(string stored)
@@ -117,6 +119,7 @@ public sealed class RtbHouseAccountStore
     private sealed record AccountRow(
         string Id,
         string Name,
+        string? TimeZone,
         string? AdvertiserHash,
         string? AdvertiserName,
         string? Email,

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Mkt.Sync.Core.Ecommerce;
+using Mkt.Sync.Core.Integrity;
+using Mkt.Sync.Persistence.Integrity;
 using MySqlConnector;
 
 namespace Mkt.Sync.Persistence.Ecommerce;
@@ -14,10 +16,28 @@ public sealed class EcommerceOrderStore
         """;
 
     private readonly SyncDatabase _database;
+    private readonly DayEvidenceStore _evidence;
+    private readonly SyncLedgerStore _ledger;
 
     public EcommerceOrderStore(SyncDatabase database)
     {
         _database = database;
+        _evidence = new DayEvidenceStore(database);
+        _ledger = new SyncLedgerStore(database);
+    }
+
+    /// <summary>
+    /// A evidência tem de ser a desta conta e plataforma. O dia dela é o dia da
+    /// fatia que esta chamada grava; trocá-la gravaria um dia sob o estado de outro.
+    /// </summary>
+    private static void RequireMatch(DayEvidence evidence, string accountId, string platform)
+    {
+        if (evidence.AccountId != accountId
+            || evidence.Platform != platform
+            || evidence.Granularity != DayStates.Daily)
+        {
+            throw new ArgumentException("A evidência não é desta fatia.", nameof(evidence));
+        }
     }
 
     public async Task<IReadOnlyDictionary<string, KnownCustomerDocument>> LoadKnownDocumentsAsync(
@@ -70,11 +90,13 @@ public sealed class EcommerceOrderStore
         string timeZone,
         int? lookbackMonths,
         IReadOnlyList<EcommerceOrder> orders,
+        DayEvidence evidence,
         CancellationToken cancellationToken,
         DateTime? replaceFrom = null,
         DateTime? replaceTo = null,
         bool syncCustomerHistory = true)
     {
+        RequireMatch(evidence, accountId, platform);
         await using var connection = await _database.OpenWriteAsync(cancellationToken);
         var prior = await LoadPriorAsync(connection, accountId, orders, cancellationToken);
         var classified = Dedupe(CustomerClassification.Classify(orders, prior, lookbackMonths));
@@ -121,6 +143,8 @@ public sealed class EcommerceOrderStore
                 await DeleteOrdersAsync(connection, tx, accountId, platform, orderRows.Select(static row => row.Order.ExternalOrderId).ToList(), cancellationToken);
                 await InsertOrdersAsync(connection, tx, accountId, platform, iana, orderRows, now, cancellationToken);
                 await InsertChildrenAsync(connection, tx, accountId, platform, orderRows, orderIdByExternal, productIds, now, cancellationToken);
+                await _evidence.UpsertInTransactionAsync(connection, tx, evidence, cancellationToken);
+                await _ledger.ProjectInTransactionAsync(connection, tx, evidence, cancellationToken);
                 await tx.CommitAsync(cancellationToken);
             }
             catch

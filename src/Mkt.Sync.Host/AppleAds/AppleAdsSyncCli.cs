@@ -3,6 +3,7 @@ using Mkt.Sync.Core.AppleAds;
 using Mkt.Sync.Core.Crypto;
 using Mkt.Sync.Core.Ecommerce;
 using Mkt.Sync.Core.Http;
+using Mkt.Sync.Core.Integrity;
 using Mkt.Sync.Persistence;
 using Mkt.Sync.Persistence.AppleAds;
 using Mkt.Sync.Persistence.Ecommerce;
@@ -56,6 +57,7 @@ public static class AppleAdsSyncCli
             .RequireAsync(accountId, cancellationToken);
         var store = new AppleAdsDayStore(database);
         var ledger = new SyncLedgerStore(database);
+        var runId = DayEvidence.NewRunId();
         using var http = SyncHttp.Create(maxConnectionsPerServer: 4);
         using var client = new AppleAdsClient(http, account.Credentials);
         var collector = new AppleAdsCollector(
@@ -108,17 +110,8 @@ public static class AppleAdsSyncCli
                                 Label(mode),
                                 metrics,
                                 replaceWhenEmpty: true,
+                                Evidence(account, mode, day, metrics.Count, 0, null, runId),
                                 CancellationToken.None);
-                            if (mode == AppleAdsGranularity.Daily)
-                            {
-                                await ledger.MarkStatusAsync(
-                                    account.Id,
-                                    AppleAdsRules.Platform,
-                                    day,
-                                    AppleAdsRules.CompletionStatus(day, DateTime.UtcNow, account.ReportingTimezone),
-                                    CancellationToken.None);
-                            }
-
                             Console.WriteLine($"[Apple Ads] ✓ {day} {Label(mode)}: {metrics.Count} métricas");
                         }
                     }
@@ -157,6 +150,29 @@ public static class AppleAdsSyncCli
             : $"[Apple Ads] Concluído com {failed} dia(s) em falha.");
         return 1;
     }
+
+    private static DayEvidence Evidence(
+        AppleAdsAccount account,
+        AppleAdsGranularity mode,
+        string day,
+        int metrics,
+        int conversions,
+        DayControl? control,
+        string runId)
+        => DayEvidence.ForWrite(
+            new DayWrite
+            {
+                AccountId = account.Id,
+                Platform = AppleAdsRules.Platform,
+                Ymd = day,
+                Granularity = Label(mode),
+                SettlesAt = DaySettle.SettleAt(AppleAdsRules.Platform, day, account.ReportingTimezone),
+                RunId = runId,
+                RowsWritten = metrics,
+                ConversionRowsWritten = conversions,
+                Control = control,
+            },
+            DateTime.UtcNow);
 
     private static bool Modes(string value, out IReadOnlyList<AppleAdsGranularity> modes)
     {
